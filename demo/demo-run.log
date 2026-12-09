@@ -1,0 +1,224 @@
+
+===== 0. Chats selected for sync  [2026-12-09 13:02:36] =====
+synced  type              chat_id  title
+yes     group         -5414132607  Second braib group - TEST
+
+1 of 19 chats selected for sync (chats.include in config.yaml)
+
+===== 1. First sync (fetch, summarize, push to Notion)  [2026-12-09 13:02:40] =====
+2026-12-09 13:02:42,870 INFO tgbrain.sync: run 1 started (cli)
+2026-12-09 13:02:45,934 INFO httpx2: HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 200 OK"
+2026-12-09 13:02:52,006 INFO tgbrain.sync: run 1 ok: {'fetched': 8, 'inserted': 8, 'updated': 0, 'duplicates': 0} | summaries {'summarized': 1, 'unchanged': 0, 'noise_only': 0, 'failed': 0, 'llm_calls': 1, 'deferred_open_day': 0} | deliveries {'notion': {'created_or_updated': 1, 'failed': 0}, 'markdown': {'created_or_updated': 1, 'failed': 0}}
+
+RESULT: ok | fetched 8, new 8, edited 0, already stored 0 | summaries: 1 written, 0 unchanged, 1 LLM calls | deliveries: notion 1, markdown 1
+{
+  "run_id": 1,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-09T11:02:42+00:00",
+  "finished_at": "2026-12-09T11:02:52+00:00",
+  "totals": {
+    "fetched": 8,
+    "inserted": 8,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "-5414132607": {
+      "title": "Second braib group - TEST",
+      "fetched": 8,
+      "inserted": 8,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 1
+    }
+  },
+  "summaries": {
+    "summarized": 1,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 1,
+    "deferred_open_day": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 1,
+      "failed": 0
+    },
+    "markdown": {
+      "created_or_updated": 1,
+      "failed": 0
+    }
+  },
+  "errors": []
+}
+
+===== 2. Rerun right away: expect 0 new messages, 0 LLM calls, 0 deliveries  [2026-12-09 13:02:52] =====
+2026-12-09 13:02:54,885 INFO tgbrain.sync: run 2 started (cli)
+2026-12-09 13:02:55,384 INFO tgbrain.sync: run 2 ok: {'fetched': 0, 'inserted': 0, 'updated': 0, 'duplicates': 0} | summaries {'summarized': 0, 'unchanged': 0, 'noise_only': 0, 'failed': 0, 'llm_calls': 0, 'deferred_open_day': 0} | deliveries {'notion': {'created_or_updated': 0, 'failed': 0}, 'markdown': {'created_or_updated': 0, 'failed': 0}}
+
+RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written, 0 unchanged, 0 LLM calls | deliveries: notion 0, markdown 0
+{
+  "run_id": 2,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-09T11:02:54+00:00",
+  "finished_at": "2026-12-09T11:02:55+00:00",
+  "totals": {
+    "fetched": 0,
+    "inserted": 0,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "-5414132607": {
+      "title": "Second braib group - TEST",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    }
+  },
+  "summaries": {
+    "summarized": 0,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 0,
+    "deferred_open_day": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 0,
+      "failed": 0
+    },
+    "markdown": {
+      "created_or_updated": 0,
+      "failed": 0
+    }
+  },
+  "errors": []
+}
+
+===== 3. Two syncs started at the same moment: expect one 'skipped_locked'  [2026-12-09 13:02:55] =====
+--- process p1 ---
+RESULT: skipped_locked | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written, 0 unchanged, 0 LLM calls | deliveries: 
+--- process p2 ---
+RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written, 0 unchanged, 0 LLM calls | deliveries: notion 0, markdown 0
+
+===== 4. Independent duplicate check (SQLite + every Notion page by Key)  [2026-12-09 13:02:59] =====
+{
+  "local": {
+    "duplicate_messages": 0,
+    "duplicate_summaries": 0,
+    "duplicate_deliveries": 0,
+    "messages_above_cursor": 0
+  },
+  "counts": {
+    "messages": 8,
+    "noise_messages": 2,
+    "summaries": 1,
+    "pending_days": 0,
+    "deliveries": 2
+  },
+  "sinks": {
+    "notion": {
+      "objects": 1,
+      "keys": 1,
+      "duplicate_keys": {}
+    },
+    "markdown": {
+      "objects": 1,
+      "keys": 1,
+      "duplicate_keys": {}
+    }
+  },
+  "verdict": "OK: no duplicates"
+}
+
+===== 5. Status  [2026-12-09 13:03:02] =====
+{
+  "running": null,
+  "counts": {
+    "messages": 8,
+    "noise_messages": 2,
+    "summaries": 1,
+    "pending_days": 0,
+    "deliveries": 2
+  },
+  "cursors": {
+    "-5414132607": 295
+  },
+  "recent_runs": [
+    {
+      "run_id": 3,
+      "trigger": "cli",
+      "status": "ok",
+      "started_at": "2026-12-09T11:02:58+00:00",
+      "finished_at": "2026-12-09T11:02:58+00:00",
+      "totals": {
+        "fetched": 0,
+        "inserted": 0,
+        "updated": 0,
+        "duplicates": 0
+      },
+      "summaries": {
+        "summarized": 0,
+        "unchanged": 0,
+        "noise_only": 0,
+        "failed": 0,
+        "llm_calls": 0,
+        "deferred_open_day": 0
+      },
+      "errors": []
+    },
+    {
+      "run_id": 2,
+      "trigger": "cli",
+      "status": "ok",
+      "started_at": "2026-12-09T11:02:54+00:00",
+      "finished_at": "2026-12-09T11:02:55+00:00",
+      "totals": {
+        "fetched": 0,
+        "inserted": 0,
+        "updated": 0,
+        "duplicates": 0
+      },
+      "summaries": {
+        "summarized": 0,
+        "unchanged": 0,
+        "noise_only": 0,
+        "failed": 0,
+        "llm_calls": 0,
+        "deferred_open_day": 0
+      },
+      "errors": []
+    },
+    {
+      "run_id": 1,
+      "trigger": "cli",
+      "status": "ok",
+      "started_at": "2026-12-09T11:02:42+00:00",
+      "finished_at": "2026-12-09T11:02:52+00:00",
+      "totals": {
+        "fetched": 8,
+        "inserted": 8,
+        "updated": 0,
+        "duplicates": 0
+      },
+      "summaries": {
+        "summarized": 1,
+        "unchanged": 0,
+        "noise_only": 0,
+        "failed": 0,
+        "llm_calls": 1,
+        "deferred_open_day": 0
+      },
+      "errors": []
+    }
+  ]
+}
+
+Saved to E:\Projects\tg-second-brain\demo\demo-run.log

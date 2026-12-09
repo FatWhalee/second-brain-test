@@ -85,7 +85,7 @@ def convert(chat_id: int, m) -> Message:
         msg_id=m.id,
         date=_to_utc(m.date),
         sender_id=m.sender_id,
-        sender_name="Me" if m.out else _display_name(sender),
+        sender_name=f"{_display_name(sender)} (me)" if m.out else _display_name(sender),
         text=text,
         kind=kind,
         is_bot=bool(getattr(sender, "bot", False)),

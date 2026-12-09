@@ -20,6 +20,8 @@ def build_sinks(cfg: Config) -> list[Sink]:
             sinks.append(NotionSink(cfg.secrets.notion_token, cfg.secrets.notion_database_id))
         else:
             raise ValueError(f"Unknown sink: {name}")
+    for s in sinks:
+        s.language = cfg.llm.language
     return sinks
 
 

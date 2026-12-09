@@ -106,7 +106,7 @@ class NotionSink(Sink):
 
     def _blocks(self, rec: SummaryRecord) -> list[dict]:
         blocks = []
-        for style, text in render_lines(rec):
+        for style, text in render_lines(rec, self.language):
             if style == "h":
                 blocks.append({"type": "heading_3", "heading_3": {"rich_text": _rt(text)}})
             elif style == "p":

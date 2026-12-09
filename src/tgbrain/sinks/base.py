@@ -14,6 +14,7 @@ class Sink(ABC):
     """
 
     name = "sink"
+    language = "English"  # headings language; set from llm.language by build_sinks
 
     @abstractmethod
     def upsert(self, rec: SummaryRecord, external_id: str | None) -> str:
@@ -24,24 +25,41 @@ class Sink(ABC):
         return None
 
 
-def render_lines(rec: SummaryRecord) -> list[tuple[str, str]]:
-    """Summary as (style, text) pairs shared by text-like sinks."""
+def render_lines(rec: SummaryRecord, language: str = "English") -> list[tuple[str, str]]:
+    """Summary as (style, text) pairs shared by text-like sinks, headings in the summary language."""
+    L = labels(language)
     d = rec.data
-    out: list[tuple[str, str]] = [("h", "Summary"), ("p", d.get("summary", ""))]
+    out: list[tuple[str, str]] = [("h", L["summary"]), ("p", d.get("summary", ""))]
     sections = [
-        ("Decisions", [("bullet", x) for x in d.get("decisions", [])]),
-        ("Tasks", [("todo", _task(t)) for t in d.get("action_items", [])]),
-        ("Open questions", [("bullet", x) for x in d.get("open_questions", [])]),
-        ("Facts and links", [("bullet", x) for x in d.get("facts_and_links", [])]),
+        (L["decisions"], [("bullet", x) for x in d.get("decisions", [])]),
+        (L["tasks"], [("todo", _task(t, L)) for t in d.get("action_items", [])]),
+        (L["questions"], [("bullet", x) for x in d.get("open_questions", [])]),
+        (L["facts"], [("bullet", x) for x in d.get("facts_and_links", [])]),
     ]
     for title, items in sections:
         if items:
             out.append(("h", title))
             out.extend(items)
-    out.append(("note", f"{rec.msg_count} messages, {rec.noise_count} filtered as noise · model {rec.model}"))
+    out.append(("note", L["note"].format(n=rec.msg_count, noise=rec.noise_count, model=rec.model)))
     return out
 
 
-def _task(t: dict) -> str:
-    extra = ", ".join(x for x in (t.get("owner") and f"owner: {t['owner']}", t.get("due") and f"due: {t['due']}") if x)
+LABELS = {
+    "english": {"summary": "Summary", "decisions": "Decisions", "tasks": "Tasks", "questions": "Open questions",
+                "facts": "Facts and links", "owner": "owner", "due": "due",
+                "note": "{n} messages, {noise} filtered as noise · model {model}"},
+    "ukrainian": {"summary": "Підсумок", "decisions": "Рішення", "tasks": "Задачі", "questions": "Відкриті питання",
+                  "facts": "Факти та посилання", "owner": "відповідальний", "due": "термін",
+                  "note": "{n} повідомлень, {noise} відсіяно як шум · модель {model}"},
+}
+
+
+def labels(language: str) -> dict:
+    """Add a language by adding an entry to LABELS; unknown languages fall back to English."""
+    return LABELS.get(language.strip().lower(), LABELS["english"])
+
+
+def _task(t: dict, L: dict) -> str:
+    extra = ", ".join(x for x in (t.get("owner") and f"{L['owner']}: {t['owner']}",
+                                  t.get("due") and f"{L['due']}: {t['due']}") if x)
     return f"{t.get('task', '')}" + (f" ({extra})" if extra else "")

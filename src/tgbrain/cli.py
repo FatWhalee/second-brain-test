@@ -24,7 +24,7 @@ async def _login(cfg) -> None:
     print(f"Logged in as {name}. Session saved to {cfg.session_path} (keep it secret, it is git-ignored).")
 
 
-async def _chats(cfg, show_all: bool) -> None:
+async def _chats(cfg, show_all: bool, synced_only: bool = False) -> None:
     from .app import build_engine
 
     engine = build_engine(cfg, with_llm=False, with_sinks=False)
@@ -33,7 +33,7 @@ async def _chats(cfg, show_all: bool) -> None:
         sel = {c.chat_id for c in engine.selected(chats)}
         print(f"{'synced':6}  {'type':7}  {'chat_id':>16}  title")
         for c in chats:
-            if show_all or c.chat_id in sel or c.type != "channel":
+            if c.chat_id in sel or (not synced_only and (show_all or c.type != "channel")):
                 print(f"{'yes' if c.chat_id in sel else '':6}  {c.type:7}  {c.chat_id:>16}  {c.title}"
                       + (f"  (@{c.username})" if c.username else ""))
         print(f"\n{len(sel)} of {len(chats)} chats selected for sync (chats.include in config.yaml)")
@@ -113,6 +113,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("login", help="log in to Telegram (phone, code, 2FA) and save the session")
     c = sub.add_parser("chats", help="list chats with their ids")
     c.add_argument("--all", action="store_true", help="include channels")
+    c.add_argument("--synced", action="store_true", help="only chats selected for sync (safe to share)")
     s = sub.add_parser("sync", help="run one sync now (safe to run any number of times)")
     s.add_argument("--chat", action="append", help="only this chat (id/title), repeatable")
     s.add_argument("--phase", action="append", choices=["ingest", "summarize", "deliver"],
@@ -140,7 +141,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "login":
         asyncio.run(_login(cfg))
     elif a.cmd == "chats":
-        asyncio.run(_chats(cfg, a.all))
+        asyncio.run(_chats(cfg, a.all, a.synced))
     elif a.cmd == "sync":
         sys.exit(asyncio.run(_sync(cfg, a.chat, a.phase or ["ingest", "summarize", "deliver"])))
     elif a.cmd == "status":

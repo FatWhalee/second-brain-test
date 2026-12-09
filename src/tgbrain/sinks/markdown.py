@@ -43,7 +43,7 @@ class MarkdownSink(Sink):
             f"**{d.get('headline', '')}**",
             "",
         ]
-        for style, text in render_lines(rec):
+        for style, text in render_lines(rec, self.language):
             md.append({"h": f"\n## {text}", "p": text, "bullet": f"- {text}",
                        "todo": f"- [ ] {text}", "note": f"\n_{text}_"}[style])
         tmp = path.with_suffix(".tmp")
