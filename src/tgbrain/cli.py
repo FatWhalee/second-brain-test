@@ -27,7 +27,7 @@ async def _login(cfg) -> None:
 async def _chats(cfg, show_all: bool) -> None:
     from .app import build_engine
 
-    engine = build_engine(cfg, with_llm=False)
+    engine = build_engine(cfg, with_llm=False, with_sinks=False)
     try:
         chats = await engine.all_chats()
         sel = {c.chat_id for c in engine.selected(chats)}

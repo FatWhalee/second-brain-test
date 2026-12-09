@@ -30,11 +30,11 @@ def setup_logging(cfg: Config, verbose: bool = False) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-def build_engine(cfg: Config | None = None, with_llm: bool = True) -> SyncEngine:
+def build_engine(cfg: Config | None = None, with_llm: bool = True, with_sinks: bool = True) -> SyncEngine:
     from .sources.telegram import TelegramSource
 
     cfg = cfg or load_config()
     store = Store(cfg.db_path, cfg.sync.timezone)
     source = TelegramSource(cfg.secrets.tg_api_id, cfg.secrets.tg_api_hash, cfg.session_path)
     summarizer = Summarizer(cfg) if with_llm else None
-    return SyncEngine(cfg, store, source, summarizer, build_sinks(cfg))
+    return SyncEngine(cfg, store, source, summarizer, build_sinks(cfg) if with_sinks else [])

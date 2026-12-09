@@ -104,8 +104,9 @@ class Config:
 
 def _section(cls, raw: dict | None):
     raw = raw or {}
-    known = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
-    unknown = set(raw) - set(known)
+    # A key left empty in YAML (e.g. "include:" with only comments) means "use the default".
+    known = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__ and v is not None}
+    unknown = set(raw) - set(cls.__dataclass_fields__)
     if unknown:
         raise ValueError(f"Unknown keys in config section {cls.__name__}: {sorted(unknown)}")
     return cls(**known)
