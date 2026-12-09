@@ -1,0 +1,48 @@
+# Copy to config.yaml and edit. Secrets do NOT go here: they live in .env.
+# Paths are relative to this file.
+
+data_dir: data                 # SQLite state, Telegram session, logs
+
+chats:
+  # Which chats to sync. Nothing is synced unless listed here (safe default).
+  # Each entry: numeric id (see `tgbrain chats`), @username, or exact chat title.
+  include:
+    # - -1001234567890
+    # - "@some_public_group"
+    # - "Team Backend"
+  # Or sync whole categories: dm, group, channel
+  include_types: []
+  exclude: []
+  # The agent may send messages only to these chats (same formats). Empty = sending disabled.
+  send_allowlist: []
+  # false: the agent can read live messages only from synced chats.
+  read_any_chat: false
+
+sync:
+  timezone: Europe/Kyiv        # day boundaries for daily summaries
+  backfill_days: 2             # how far back the very first sync of a chat goes
+  batch_size: 200              # messages per transaction (crash-safe progress unit)
+  edit_window: 50              # re-check the last N messages of each chat for edits
+  summarize_open_day: true     # also summarize "today" (refreshed as new messages arrive)
+  lock_ttl_seconds: 900        # a crashed run's lock expires after this
+
+scheduler:
+  enabled: true                # periodic sync while the MCP server runs
+  interval_minutes: 30
+
+llm:
+  model: claude-haiku-5-5      # e.g. claude-opus-5-5 for top quality
+  effort: low                  # low | medium | high
+  language: Ukrainian          # language of the summaries
+  prompt_file: prompts/daily_summary.md
+  max_input_chars: 60000       # longer days are summarized in parts, then merged
+  redact: true                 # mask phones, cards, e-mails, tokens before sending to the LLM
+
+noise:
+  skip_bots: true
+  keep_files: true             # "[file: report.pdf]" counts as content
+  ack_words: ["ок", "ok", "окей", "+", "++", "дякую", "спасибо", "thanks", "thx", "ага", "угу", "да", "так", "ні", "нет", "no", "yes", "👍", "👌", "🙏", "лол", "lol", "ахах", "хаха"]
+
+sinks:
+  enabled: [notion, markdown]  # any of: notion, markdown
+  markdown_dir: data/summaries
