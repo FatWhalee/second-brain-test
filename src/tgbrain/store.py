@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -77,13 +78,74 @@ def message_hash(m: Message) -> str:
     return hashlib.sha256(f"{m.kind}\x1f{m.sender_name}\x1f{m.text}".encode()).hexdigest()[:16]
 
 
+class _Result:
+    """Rows fetched while the lock was held, so no cursor is shared between threads."""
+
+    def __init__(self, cur: sqlite3.Cursor):
+        self.rowcount = cur.rowcount
+        self.lastrowid = cur.lastrowid
+        self._rows = cur.fetchall() if cur.description else []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class _LockedConnection:
+    """One sqlite3 connection shared by the event loop and worker threads (asyncio.to_thread).
+    Every statement, and every whole transaction (Store.tx), runs under one re-entrant lock."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+        self.lock = threading.RLock()
+
+    def execute(self, sql: str, params=()) -> _Result:
+        with self.lock:
+            return _Result(self._conn.execute(sql, params))
+
+    def executemany(self, sql: str, seq) -> _Result:
+        with self.lock:
+            return _Result(self._conn.executemany(sql, seq))
+
+    def executescript(self, sql: str) -> None:
+        with self.lock:
+            self._conn.executescript(sql)
+
+    def close(self) -> None:
+        with self.lock:
+            self._conn.close()
+
+
+def _summary_text(data: dict) -> str:
+    """The words a person reads in a summary (values only, no JSON keys), for search."""
+    out: list[str] = []
+
+    def walk(v):
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(data)
+    return "\n".join(out)
+
+
 class Store:
     def __init__(self, path: str | Path, tz: str = "UTC"):
         self.path = str(path)
         self.tz = ZoneInfo(tz)
         # Autocommit mode; transactions are explicit (see tx()).
-        self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        conn = sqlite3.connect(self.path, isolation_level=None, timeout=30, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        self.db = _LockedConnection(conn)
         self.db.executescript(SCHEMA)
         self._mark_seq = time.time_ns()
 
@@ -92,15 +154,17 @@ class Store:
 
     @contextmanager
     def tx(self):
-        """BEGIN IMMEDIATE ... COMMIT, ROLLBACK on any exception."""
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            yield self.db
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
-        else:
-            self.db.execute("COMMIT")
+        """BEGIN IMMEDIATE ... COMMIT, ROLLBACK on any exception. The connection lock is held for the
+        whole transaction, so a worker thread never runs a statement in the middle of it."""
+        with self.db.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.db
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            else:
+                self.db.execute("COMMIT")
 
     def local_day(self, ts: datetime) -> str:
         return ts.astimezone(self.tz).date().isoformat()
@@ -140,9 +204,12 @@ class Store:
         return {r[0]: r[1] for r in self.db.execute("SELECT chat_id, last_msg_id FROM cursors")}
 
     # ------------------------------------------------------------- ingest
-    def ingest(self, chat_id: int, msgs: list[Message], noise_flags: list[bool], advance_cursor: bool) -> dict:
-        """Store a batch atomically. Returns counts {inserted, updated, duplicates}."""
-        stats = {"inserted": 0, "updated": 0, "duplicates": 0}
+    def ingest(self, chat_id: int, msgs: list[Message], noise_flags: list[bool], advance_cursor: bool,
+               insert_new: bool = True) -> dict:
+        """Store a batch atomically. Returns counts {inserted, updated, duplicates, skipped}.
+        insert_new=False (the edit re-check) only updates messages that are already stored: a message
+        the sync never took in (for example older than backfill_days) is skipped, never inserted."""
+        stats = {"inserted": 0, "updated": 0, "duplicates": 0, "skipped": 0}
         if not msgs:
             return stats
         dirty: set[str] = set()
@@ -155,6 +222,12 @@ class Store:
                     m.sender_id, m.sender_name, m.text, m.kind, int(noise), m.reply_to,
                     m.edit_date.isoformat(timespec="seconds") if m.edit_date else None, h,
                 )
+                if not insert_new:
+                    known = db.execute("SELECT 1 FROM messages WHERE chat_id=? AND msg_id=?",
+                                       (chat_id, m.msg_id)).fetchone()
+                    if not known:
+                        stats["skipped"] += 1
+                        continue
                 cur = db.execute(
                     "INSERT OR IGNORE INTO messages(chat_id,msg_id,ts_utc,day,sender_id,sender_name,text,kind,"
                     "is_noise,reply_to,edit_ts,content_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", row)
@@ -249,10 +322,19 @@ class Store:
             q += " AND s.day>=?"; args.append(date_from)
         if date_to:
             q += " AND s.day<=?"; args.append(date_to)
-        if query:
-            q += " AND (s.data_json LIKE ? OR c.title LIKE ?)"; args += [f"%{query}%", f"%{query}%"]
-        q += " ORDER BY s.day DESC, s.chat_id LIMIT ?"; args.append(limit)
-        return [self._record(r) for r in self.db.execute(q, args)]
+        if not query:
+            q += " ORDER BY s.day DESC, s.chat_id LIMIT ?"; args.append(limit)
+            return [self._record(r) for r in self.db.execute(q, args)]
+        # Search the summary text itself (not JSON keys), case-insensitive in any alphabet.
+        needle = query.casefold()
+        out = []
+        for r in self.db.execute(q + " ORDER BY s.day DESC, s.chat_id", args):
+            rec = self._record(r)
+            if needle in (_summary_text(rec.data) + "\n" + rec.chat_title).casefold():
+                out.append(rec)
+                if len(out) >= limit:
+                    break
+        return out
 
     # ----------------------------------------------------------- deliveries
     def pending_deliveries(self, sink: str) -> list[tuple[SummaryRecord, str | None]]:

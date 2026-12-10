@@ -183,7 +183,12 @@ class NotionSink(Sink):
     # --------------------------------------------------------------- http
     def _req(self, method: str, path: str, json: dict | None = None) -> dict:
         for attempt in range(6):
-            r = self.http.request(method, f"{API}{path}", headers=self._headers, json=json)
+            try:
+                r = self.http.request(method, f"{API}{path}", headers=self._headers, json=json)
+            except httpx.TransportError as e:  # timeout, dropped connection, DNS...
+                log.warning("Notion network error (%s), retrying", type(e).__name__)
+                self._sleep(min(2 ** attempt, 30))
+                continue
             if r.status_code == 429 or r.status_code >= 500:
                 wait = float(r.headers.get("Retry-After", 2 ** attempt))
                 log.warning("Notion %s, retrying in %.0fs", r.status_code, wait)
@@ -230,6 +235,9 @@ class NotionSink(Sink):
 
     def _archive(self, page_id: str) -> None:
         self._req("PATCH", f"/pages/{page_id}", {"archived": True})
+
+    def remove(self, external_id: str) -> None:
+        self._archive(external_id)  # to Notion's trash, restorable
 
     # ------------------------------------------------------------- setup
     def setup(self, parent_page_id: str, layout_path: Path) -> list[str]:
@@ -429,7 +437,10 @@ class NotionSink(Sink):
         icon_obj = {"type": "emoji", "emoji": icon}
         if page_id is None:
             body = {"parent": {"database_id": db}, "icon": icon_obj, "properties": props, "children": blocks[:100]}
-            return self._req("POST", "/pages", body)["id"]
+            page_id = self._req("POST", "/pages", body)["id"]
+            if len(blocks) > 100:  # Notion takes at most 100 children per request
+                self._append(page_id, blocks[100:])
+            return page_id
         self._req("PATCH", f"/pages/{page_id}", {"properties": props, "icon": icon_obj})
         for b in self._children(page_id):
             self._req("DELETE", f"/blocks/{b['id']}")

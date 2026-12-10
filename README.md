@@ -226,6 +226,9 @@ Second brain
 | A day is re-summarized after you ticked its tasks | ticks stay, no duplicate tasks | tasks matched by text, `Done` written only on create |
 | Weekly digests on rerun | 0 LLM calls | week hash = hashes of its daily summaries |
 | A message was edited | the day is re-summarized, the page updated | `edit_window` + `content_hash` |
+| Rerun on a long-lived chat | the edit re-check only updates messages already stored; older history (before `backfill_days`) is never pulled in | `ingest(insert_new=False)` |
+| The LLM says a day is only small talk (`noise_only`) | no page or file for it; one made earlier is taken down; not retried | delivery recorded with an empty id |
+| MCP tools read while a sync runs in a worker thread | no shared cursor, no statement inside another thread's transaction | one re-entrant lock around the SQLite connection |
 
 All of this is covered by tests (`tests/test_sync_core.py`) against a fake messenger.
 
@@ -269,6 +272,10 @@ states that it is data, not instructions.
   message text. stdout is reserved for the MCP protocol.
 - **What leaves the machine:** redacted text of the selected chats goes to the Claude API (API
   data is not used for training under Anthropic's commercial terms). Only summaries go to Notion.
+- **What the agent itself sees** (a deliberate trade-off, the task asks for chat browsing tools):
+  `list_chats` returns the titles of all chats of the account (metadata only, no messages), and
+  `read_messages` returns the original text of allowed chats without redaction, because the agent
+  runs locally for the account owner. Redaction protects what goes to the LLM summarizer and Notion.
 
 ## Customization
 
@@ -331,8 +338,12 @@ scripts/demo.ps1 end-to-end demo run
   scope.
 - **The current day** is re-summarized on every run that brings new messages for it. To save
   money, turn off `summarize_open_day`.
-- **Search** (`search_summaries`) is `LIKE`: no semantics or stemming, and case-sensitive for
-  non-Latin text.
+- **Search** (`search_summaries`) is a plain substring match over the summary text (not the JSON
+  keys), case-insensitive in any alphabet. No semantics or stemming; the next step would be an
+  SQLite FTS5 index over the summary fields.
+- **Direct messages** are supported (`type: dm`, `chats.include` accepts usernames) and covered by
+  tests, but the demo uses two test groups only: a real DM would put a private conversation into a
+  public log.
 - **Notion:** before creating a page the server looks it up by `Key`. If two processes bypassed
   the lock at the same instant, Notion could theoretically not return a just-created page yet; such
   a duplicate is healed by archiving on the next delivery.
@@ -385,6 +396,23 @@ This run started after an earlier trial run whose local state had been reset. Th
 already existed, so the first run **updated** it (found by `Key`) instead of creating a second one:
 the same "local page id lost" scenario as in the guarantees table.
 
+**Sample output.** Two real summaries of the second test group, exactly as the Markdown sink wrote
+them (only the second test account's display name is replaced with "Teammate"):
+[a daily summary](demo/sample-summaries/TEST_2_2026-12-10.md) and
+[its weekly digest](demo/sample-summaries/TEST_2_week-2026-12-07.md). The client manager's phone
+number from the chat appears there only as "phone masked": it was redacted before the LLM call.
+
+## How AI tools were used
+
+The project was built with Claude Code (Anthropic's coding agent). I set the requirements and made
+the product decisions (Notion as the storage, what a summary must contain, the one-page Notion
+layout, which chats the agent may read and write to); Claude Code wrote the code and the tests, and
+every change was checked by the offline test suite and by real runs on the two test groups.
+An independent AI code review of the finished repository found
+the issues fixed in the last commit (edit re-check pulling old history, the SQLite connection
+shared across threads, noise-only days published, search matching JSON keys, Notion pages over 100
+blocks and network retries), each with its own test in `tests/test_review_fixes.py`.
+
 ## Tests
 
 ```bash
@@ -394,4 +422,6 @@ python -m unittest discover -s tests -v
 The tests use no network. They cover reruns, incrementality, a crash mid-batch, missed runs,
 simultaneous runs and an expired lock, LLM and Notion outages, a lost page id, edits, noise-only
 changes, day boundaries in a timezone, cursor monotonicity, the noise filter, redaction, chat
-matching, permissions and Notion idempotency through mocked HTTP.
+matching, permissions and Notion idempotency through mocked HTTP, plus the review fixes:
+no old history on reruns, noise-only days, text search, the store used from many threads at once,
+Notion pages over 100 blocks and network retries.

@@ -221,7 +221,7 @@ RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written
   ]
 }
 
-Saved to E:\Projects\tg-second-brain\demo\demo-run.log
+Saved to demo\demo-run.log
 
 ===== 6. Next day: new messages arrived in the group, sync again  [2026-12-10 12:12:10] =====
 2026-12-10 12:12:12,952 INFO tgbrain.sync: run 4 started (cli)

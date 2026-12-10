@@ -53,6 +53,10 @@ class MarkdownSink(Sink):
         os.replace(tmp, path)  # atomic: a crash never leaves a half-written file
         return str(path)
 
+    def remove(self, external_id: str) -> None:
+        if os.path.exists(external_id):
+            os.remove(external_id)
+
     def count_by_key(self) -> dict[str, int]:
         counts: dict[str, int] = {}
         for f in self.root.glob("*/*.md"):

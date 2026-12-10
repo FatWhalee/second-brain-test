@@ -38,7 +38,9 @@ class AppState:
 
 async def _scheduler(engine: SyncEngine) -> None:
     interval = max(1, engine.cfg.scheduler.interval_minutes) * 60
-    await asyncio.sleep(5)  # let the client finish the handshake first
+    # The first scheduled run waits a minute: the client finishes the handshake, and a user who
+    # asks for sync_now right after start gets a real run instead of "skipped_locked".
+    await asyncio.sleep(60)
     while True:
         try:
             await engine.run(trigger="schedule")

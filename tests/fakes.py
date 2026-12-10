@@ -67,6 +67,7 @@ class FakeClaude:
     def __init__(self):
         self.requests = []
         self.fail = False
+        self.noise_only = False  # answer "nothing worth summarizing" for every day
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **kw):
@@ -83,7 +84,7 @@ class FakeClaude:
         n = user.count("\n#")
         data = {"headline": f"{n} messages", "summary": "Test summary.", "decisions": ["ship v2"],
                 "action_items": [{"task": "deploy", "owner": "Ivan", "due": "", "due_date": ""}], "open_questions": [],
-                "facts_and_links": [], "topics": ["release"], "importance": "medium", "noise_only": False}
+                "facts_and_links": [], "topics": ["release"], "importance": "medium", "noise_only": self.noise_only}
         return SimpleNamespace(stop_reason="end_turn",
                                content=[SimpleNamespace(type="text", text=json.dumps(data))])
 
@@ -113,6 +114,10 @@ class MemorySink(Sink):
         self.objects[external_id] = {"key": rec.key, "data": rec.data, "hash": rec.input_hash, "chat": rec.chat_title}
         return external_id
 
+    def remove(self, external_id):
+        self.removed = getattr(self, "removed", 0) + 1
+        self.objects.pop(external_id, None)
+
     def count_by_key(self):
         out = {}
         for v in self.objects.values():
@@ -141,9 +146,11 @@ class Env:
 
     def new_engine(self) -> SyncEngine:
         store = Store(self.cfg.db_path, self.cfg.sync.timezone)
+        self._stores = getattr(self, "_stores", []) + [store]
         return SyncEngine(self.cfg, store, self.source, Summarizer(self.cfg, client=self.claude),
                           [self.sink], now=lambda: self.now)
 
     def cleanup(self):
-        self.engine.store.close()
+        for store in getattr(self, "_stores", []):  # every engine a test made, not just the first
+            store.close()
         shutil.rmtree(self.dir, ignore_errors=True)

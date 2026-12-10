@@ -150,7 +150,8 @@ class SyncEngine:
     def _add(self, stats: dict, res: dict, fetched: int) -> None:
         stats["fetched"] += fetched
         for k, v in res.items():
-            stats[k] += v
+            if k in stats:  # "skipped" only matters for the edit re-check
+                stats[k] += v
 
     async def _ingest_chat(self, chat: ChatInfo, stats: dict) -> None:
         cfg = self.cfg.sync
@@ -167,15 +168,16 @@ class SyncEngine:
             cursor = max(m.msg_id for m in batch)
             if len(batch) < cfg.batch_size:
                 break
-        # Edits: re-read the newest N messages we already have; only changed ones count.
+        # Edits: re-read the newest N messages; only ones we already store can change, and only a
+        # changed text counts. insert_new=False: an older message the sync never took in (before
+        # backfill_days) is skipped, so a rerun never pulls old history or calls the LLM for it.
         if cfg.edit_window and cursor:
             recent = [m for m in await self.source.fetch_recent(chat.chat_id, cfg.edit_window)
-                      if m.msg_id <= cursor and (since is None or m.date >= since)]
+                      if m.msg_id <= cursor]
             if recent:
                 res = self.store.ingest(chat.chat_id, recent, [is_noise(m, self.cfg.noise) for m in recent],
-                                        advance_cursor=False)
+                                        advance_cursor=False, insert_new=False)
                 stats["updated"] += res["updated"]
-                stats["inserted"] += res["inserted"]  # a message that was missing (should be 0)
 
     # --------------------------------------------------------- summarize
     async def _summarize(self, report: RunReport) -> None:
@@ -249,6 +251,19 @@ class SyncEngine:
             d = report.deliveries.setdefault(sink.name, {"created_or_updated": 0, "failed": 0})
             pending = self.store.pending_deliveries(sink.name) + self.store.pending_week_deliveries(sink.name)
             for rec, ext in pending:
+                if rec.kind == "day" and rec.data.get("noise_only"):
+                    # Nothing worth reading that day: no page/file. One made earlier (before the day
+                    # turned out to be noise) is taken down; the delivery is recorded so it isn't retried.
+                    try:
+                        if ext:
+                            await asyncio.to_thread(sink.remove, ext)
+                    except Exception as e:
+                        d["failed"] += 1
+                        report.errors.append(f"{sink.name} {rec.key}: {type(e).__name__}: {e}")
+                        continue
+                    self.store.save_delivery(sink.name, rec, "")
+                    d["skipped_noise"] = d.get("skipped_noise", 0) + 1
+                    continue
                 try:
                     new_id = await asyncio.to_thread(sink.upsert, rec, ext)
                 except Exception as e:

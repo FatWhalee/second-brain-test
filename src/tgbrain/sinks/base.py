@@ -23,6 +23,9 @@ class Sink(ABC):
     def upsert(self, rec: SummaryRecord, external_id: str | None) -> str:
         """Create or update the summary; return its external id (page id, file path...)."""
 
+    def remove(self, external_id: str) -> None:
+        """Optional: take down an object this sink made earlier (a day that turned out to be noise)."""
+
     def finalize(self, store, today: str) -> bool:
         """Optional: refresh an overview after deliveries. Return True if something was written."""
         return False
