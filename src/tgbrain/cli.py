@@ -94,7 +94,7 @@ def _resummarize(cfg, chat) -> None:
     print(f"{n} days marked; the next sync re-summarizes those whose input or prompt changed.")
 
 
-def _notion_setup(cfg, parent: str | None, republish: bool) -> None:
+def _notion_setup(cfg, parent: str | None, republish: bool, tasks_template: str | None = None) -> None:
     from .sinks.notion import NotionLayout, NotionSink
     from .store import Store
 
@@ -111,7 +111,14 @@ def _notion_setup(cfg, parent: str | None, republish: bool) -> None:
         sys.exit("Pass --parent <page URL> (the page shared with your integration)")
     sink = NotionSink(cfg.secrets.notion_token, layout)
     sink.language = cfg.llm.language
-    for line in sink.setup(parent_id or layout.parent_page_id, cfg.notion_layout_path) or ["nothing to change"]:
+    lines = sink.setup(parent_id or layout.parent_page_id, cfg.notion_layout_path)
+    if tasks_template:
+        m = re.search(r"([0-9a-f]{32})", tasks_template.replace("-", ""))
+        if not m:
+            sys.exit("Pass the template page URL or its 32-character id")
+        lines += sink.use_template(m.group(1), cfg.notion_layout_path)
+        republish = True  # tasks of existing days must be written into the template
+    for line in lines or ["nothing to change"]:
         print("-", line)
     print(f"Layout saved to {cfg.notion_layout_path}")
     if republish:
@@ -138,6 +145,7 @@ def main(argv: list[str] | None = None) -> None:
     n = sub.add_parser("notion-setup", help="create or upgrade the Notion workspace (safe to run again)")
     n.add_argument("--parent", help="parent page URL or id (share it with your integration)")
     n.add_argument("--republish", action="store_true", help="rewrite all existing pages on the next sync")
+    n.add_argument("--tasks-template", help="page of Notion's 'Projects & Tasks' template to use for tasks")
     sub.add_parser("serve", help="run the MCP server over stdio")
     a = p.parse_args(argv)
 
@@ -165,7 +173,7 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "resummarize":
         _resummarize(cfg, a.chat)
     elif a.cmd == "notion-setup":
-        _notion_setup(cfg, a.parent, a.republish)
+        _notion_setup(cfg, a.parent, a.republish, a.tasks_template)
 
 
 if __name__ == "__main__":

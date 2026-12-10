@@ -86,7 +86,8 @@ class FakeNotion:
             for pid, p in self.pages.items():
                 if p["db"] != parts[1] or p["archived"]:
                     continue
-                if f.get("property") == "Key" and self._plain(p["props"], "Key") != f["rich_text"]["equals"]:
+                if f.get("property") in ("Key", "Telegram chat") and \
+                        self._plain(p["props"], f["property"]) != f["rich_text"]["equals"]:
                     continue
                 if f.get("property") == "Done" and p["props"].get("Done", {}).get("checkbox") != f["checkbox"]["equals"]:
                     continue
@@ -199,6 +200,57 @@ class NotionLayoutTests(unittest.TestCase):
             self.assertEqual(len(overviews), 1)
         finally:
             env.cleanup()
+
+
+class TemplateTasksTests(unittest.TestCase):
+    """Tasks written into Notion's "Projects & Tasks" template: chats become projects."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.path = Path(tempfile.mkdtemp()) / "notion.json"
+        self.api = FakeNotion()
+        self.sink = NotionSink("secret_x", NotionLayout(),
+                               client=httpx.Client(transport=httpx.MockTransport(self.api.handler)),
+                               sleep=lambda s: None)
+        self.sink.setup("parent1", self.path)
+        self.old_tasks = self.sink.layout.tasks_db
+        self.api.children["tpl"] = [
+            {"id": "tdb", "type": "child_database", "child_database": {"title": "Tasks"}},
+            {"id": "pdb", "type": "child_database", "child_database": {"title": "Projects"}}]
+        self.api.pages["demo1"] = {"db": "tdb", "props": {"Task name": {"title": [{"text": {"content": "Demo"}}]}},
+                                   "archived": False}
+        self.api.pages["demo2"] = {"db": "pdb", "props": {}, "archived": False}
+        self.sink.use_template("tpl", self.path)
+
+    def test_switch_clears_demo_rows_and_retires_old_tasks_db(self):
+        lay = NotionLayout.load(self.path)
+        self.assertEqual((lay.tasks_db, lay.projects_db, lay.tasks_style), ("tdb", "pdb", "template"))
+        self.assertTrue(self.api.pages["demo1"]["archived"] and self.api.pages["demo2"]["archived"])
+        self.assertNotIn(self.old_tasks, [b.get("id") for b in self.api.children["parent1"]])
+
+    def test_tasks_go_to_template_and_keep_the_users_status(self):
+        t = {"task": "Check README before submission", "owner": "Danil", "due": "", "due_date": "2026-12-11"}
+        self.sink.upsert(day([t]), None)
+        tasks = self.api.live("tdb")
+        self.assertEqual(len(tasks), 1)
+        props = tasks[0]["props"]
+        self.assertEqual(props["Status"]["status"]["name"], "Not Started")
+        self.assertEqual(props["Priority"]["select"]["name"], "High")
+        self.assertEqual(FakeNotion._plain(props, "Owner (Telegram)"), "Danil")
+        project = props["Project"]["relation"][0]["id"]
+        self.assertEqual(FakeNotion._plain(self.api.pages[project]["props"], "Project name"), "Team, Backend")
+
+        props["Status"] = {"status": {"name": "Done"}}             # the user drags it to Done
+        self.sink.upsert(day([dict(t, task="Check the README before submitting")], day="2026-12-08", h="h2"), None)
+        self.sink.upsert(day([{"task": "Book a room", "owner": "", "due": "", "due_date": ""}], day="2026-12-09"),
+                         None)
+        tasks = self.api.live("tdb")
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(sum(p["props"]["Status"]["status"]["name"] == "Done" for p in tasks), 1)
+        self.assertEqual(len(self.api.live("pdb")), 1)              # one project per chat
+        dates = self.api.pages[project]["props"]["Dates"]["date"]
+        self.assertEqual((dates["start"], dates["end"]), ("2026-12-08", "2026-12-09"))
 
 
 if __name__ == "__main__":

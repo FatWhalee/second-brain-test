@@ -85,7 +85,16 @@ The model is set in `config.yaml` → `llm.model`.
    The ids are saved to `data/notion.json` (not secret, nothing to copy). The command is safe to
    run again: it only adds what is missing and upgrades databases made by older versions.
    `--republish` rewrites all existing pages in the current format on the next sync (no LLM calls).
-4. Optional, 1 minute of clicks (the Notion API cannot change table views): in *Daily summaries*
+4. Optional: a nicer task tracker. Duplicate Notion's free
+   [Projects & Tasks](https://www.notion.com/templates/notion-projects-and-tasks) template
+   (*Get template*), drag the new page into your "Second brain" page, then:
+   ```bash
+   tgbrain notion-setup --tasks-template "<Projects & Tasks page link>"
+   ```
+   Tasks then go to the template's Tasks database (board by status, timeline, calendar) and each
+   Telegram chat becomes a row in its Projects database. The template's demo rows and the built-in
+   Tasks database are moved to Notion trash (restorable for 30 days).
+5. Optional, 1 minute of clicks (the Notion API cannot change table views): in *Daily summaries*
    sort by `Date` descending and hide `Key`; in *Tasks* add a filter `Done` is unchecked and sort by
    `Due`; in *Weekly digests* hide `Key`.
 
@@ -184,6 +193,13 @@ Second brain
   similarity and updated in place; the `Done` checkbox is never overwritten. A task that disappears
   from the summary is archived unless it was already done. Deadlines like "Friday" are turned into
   dates by the model relative to the day of the chat, so the `Due` column can be sorted.
+- **With the "Projects & Tasks" template** (`--tasks-template`), tasks keep the template's look:
+  a board by `Status` (Not Started → In Progress → Done), timeline and calendar. A new task starts
+  as *Not Started*; after that the status is yours and is never overwritten. `Priority` follows the
+  day's importance, `Tags` its topics, `Owner (Telegram)` holds the Telegram name (the template's
+  `Assignee` only accepts Notion users). Every chat is a project row (found by the added
+  `Telegram chat` column) whose `Dates` span the summarized days and whose `Summary` is the latest
+  headline; the template's `Completion` bar then shows the share of the chat's tasks that are done.
 - **The overview** is one callout block on the main page. It is found by its icon and title, and
   replaced right after itself, so it keeps the place where you dragged it. It is not rewritten when
   nothing changed.

@@ -77,6 +77,19 @@ def tasks_props(days_db: str) -> dict:
     }
 
 
+# Notion's free "Projects & Tasks" template (notion.com/templates/notion-projects-and-tasks):
+# tasks go to its Tasks database, every Telegram chat becomes a row in its Projects database.
+# Its "Assignee" is a Notion person, so Telegram names go to an added "Owner (Telegram)" column.
+TEMPLATE_TASK_COLUMNS = {"Owner (Telegram)": {"rich_text": {}}, "Key": {"rich_text": {}}}
+TEMPLATE_PROJECT_COLUMNS = {"Telegram chat": {"rich_text": {}}}
+DONE_STATUSES = {"done", "archived", "complete", "completed", "canceled", "cancelled"}
+TASK_STYLE = {
+    "simple": {"title": "Task", "owner": "Owner"},
+    "template": {"title": "Task name", "owner": "Owner (Telegram)"},
+}
+PRIORITY = {"high": "High", "medium": "Medium", "low": "Low"}
+
+
 # ------------------------------------------------------------------ helpers
 def _rt(text: str, **annotations) -> list[dict]:
     text = text or ""
@@ -94,6 +107,10 @@ def _mention(page_id: str) -> dict:
 
 def _plain(rich: list[dict]) -> str:
     return "".join(x.get("plain_text") or x.get("text", {}).get("content", "") for x in rich or [])
+
+
+def _plain_title(block: dict) -> str:
+    return (block.get(block.get("type", ""), {}) or {}).get("title", "")
 
 
 def _option(name: str) -> str:
@@ -128,13 +145,15 @@ class NotionLayout:
     days_db: str | None = None
     tasks_db: str | None = None
     weeks_db: str | None = None
+    projects_db: str | None = None   # only with the "Projects & Tasks" template
+    tasks_style: str = "simple"      # simple (own Tasks database) | template (Notion "Projects & Tasks")
 
     @classmethod
     def load(cls, path: Path) -> "NotionLayout | None":
         if not path.exists():
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return cls(**{k: raw.get(k) for k in cls.__dataclass_fields__})
+        return cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
 
     def save(self, path: Path) -> None:
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
@@ -217,7 +236,7 @@ class NotionSink(Sink):
             done.append("created Daily summaries")
         else:
             done += self._upgrade_days_db()
-        if not lay.tasks_db:
+        if not lay.tasks_db and lay.tasks_style == "simple":
             lay.tasks_db = self._req("POST", "/databases", {
                 "parent": parent, "title": _rt("Tasks"), "icon": {"type": "emoji", "emoji": "✅"},
                 "properties": tasks_props(lay.days_db)})["id"]
@@ -254,6 +273,75 @@ class NotionSink(Sink):
                 "properties": {title_name: {"name": "Headline"}}})
             done.append(f"daily summaries: title column '{title_name}' renamed to 'Headline'")
         return done
+
+    # ------------------------------------------- "Projects & Tasks" template
+    def use_template(self, template_page: str, layout_path: Path, clear_demo: bool = True) -> list[str]:
+        """Switch tasks to Notion's "Projects & Tasks" template duplicated under the parent page."""
+        lay, done = self.layout, []
+        dbs = {_plain_title(b): b["id"] for b in self._children(template_page) if b.get("type") == "child_database"}
+        tasks, projects = dbs.get("Tasks"), dbs.get("Projects")
+        if not tasks or not projects:
+            raise NotionError(f"No 'Tasks' and 'Projects' databases on that page (found: {sorted(dbs)})")
+        old_tasks = lay.tasks_db if lay.tasks_style == "simple" else None
+        if old_tasks and old_tasks.replace("-", "") != tasks.replace("-", ""):
+            # the back-link column of the old Tasks database must go before the new one takes its name
+            props = self._req("GET", f"/databases/{lay.days_db}").get("properties", {})
+            for name, p in props.items():
+                if p.get("type") == "relation" and p["relation"].get("database_id", "").replace("-", "") == \
+                        old_tasks.replace("-", ""):
+                    self._req("PATCH", f"/databases/{lay.days_db}", {"properties": {name: None}})
+            self._req("DELETE", f"/blocks/{old_tasks}")  # to Notion trash: restorable for 30 days
+            done.append("old Tasks database moved to Notion trash (restorable)")
+        tprops = self._req("GET", f"/databases/{tasks}").get("properties", {})
+        add = {k: v for k, v in TEMPLATE_TASK_COLUMNS.items() if k not in tprops}
+        if "Day" not in tprops:
+            add["Day"] = {"relation": {"database_id": lay.days_db, "type": "dual_property", "dual_property": {}}}
+        if add:
+            self._req("PATCH", f"/databases/{tasks}", {"properties": add})
+            done.append(f"template Tasks: added columns {sorted(add)}")
+        pprops = self._req("GET", f"/databases/{projects}").get("properties", {})
+        padd = {k: v for k, v in TEMPLATE_PROJECT_COLUMNS.items() if k not in pprops}
+        if padd:
+            self._req("PATCH", f"/databases/{projects}", {"properties": padd})
+            done.append("template Projects: added column 'Telegram chat'")
+        if clear_demo:
+            n = 0
+            for db, col in ((tasks, "Key"), (projects, "Telegram chat")):
+                for p in self._query(db):
+                    if not _plain(p["properties"].get(col, {}).get("rich_text", [])):
+                        self._archive(p["id"]); n += 1
+            if n:
+                done.append(f"{n} demo rows of the template moved to Notion trash")
+        lay.tasks_db, lay.projects_db, lay.tasks_style = tasks, projects, "template"
+        done += self._name_back_relation()
+        lay.save(layout_path)
+        return done
+
+    def _project_for(self, rec: SummaryRecord) -> str:
+        """The chat's row in the template's Projects database (created once, found by chat id)."""
+        cache = self.__dict__.setdefault("_projects", {})
+        found = cache.get(rec.chat_id)
+        if found is None:
+            rows = self._query(self.layout.projects_db,
+                               {"property": "Telegram chat", "rich_text": {"equals": str(rec.chat_id)}})
+            found = rows[0] if rows else None
+        if found is None:
+            body = {"parent": {"database_id": self.layout.projects_db}, "icon": {"type": "emoji", "emoji": "💬"},
+                    "properties": {"Project name": {"title": _rt(rec.chat_title)},
+                                   "Status": {"status": {"name": "In Progress"}},
+                                   "Telegram chat": {"rich_text": _rt(str(rec.chat_id))}}}
+            found = self._req("POST", "/pages", body)
+        # Keep the project's dates (first..last summarized day) and its latest headline current.
+        pr = found.get("properties", {})
+        dates = (pr.get("Dates", {}) or {}).get("date") or {}
+        start = min(filter(None, [dates.get("start"), rec.day]))
+        end = max(filter(None, [dates.get("end") or dates.get("start"), rec.day]))
+        props = {"Dates": {"date": {"start": start, "end": end if end != start else None}}}
+        if rec.day >= end:
+            props["Summary"] = {"rich_text": _rt(f"{rec.day}: {rec.data.get('headline', '')}")}
+        found = self._req("PATCH", f"/pages/{found['id']}", {"properties": props})
+        cache[rec.chat_id] = found
+        return found["id"]
 
     def _name_back_relation(self) -> list[str]:
         """The Tasks->Day relation creates a back-link column in Daily summaries; call it 'Tasks'."""
@@ -355,11 +443,26 @@ class NotionSink(Sink):
         return blocks
 
     # ------------------------------------------------------------- tasks
-    def _task_props(self, rec: SummaryRecord, t: dict, day_page: str, new: bool) -> dict:
+    def _task_props(self, rec: SummaryRecord, t: dict, day_page: str, new: bool, project: str | None = None) -> dict:
         title = t.get("task", "")
         due = _iso_date(t.get("due_date", ""))
         if not due and t.get("due"):
             title += f" ({t['due']})"
+        if self.layout.tasks_style == "template":
+            props = {
+                "Task name": {"title": _rt(title)},
+                "Owner (Telegram)": {"rich_text": _rt(t.get("owner", ""))},
+                "Due": {"date": {"start": due} if due else None},
+                "Priority": {"select": {"name": PRIORITY.get(rec.data.get("importance", "low"), "Low")}},
+                "Tags": {"multi_select": [{"name": _option(x)} for x in rec.data.get("topics", [])[:3]]},
+                "Day": {"relation": [{"id": day_page}]},
+                "Key": {"rich_text": _rt(rec.key)},
+            }
+            if project:
+                props["Project"] = {"relation": [{"id": project}]}
+            if new:  # the board column is the user's: set only on create
+                props["Status"] = {"status": {"name": "Not Started"}}
+            return props
         props = {
             "Task": {"title": _rt(title)},
             "Owner": {"rich_text": _rt(t.get("owner", ""))},
@@ -372,9 +475,18 @@ class NotionSink(Sink):
             props["Done"] = {"checkbox": False}  # never overwrite the user's checkbox on update
         return props
 
+    @staticmethod
+    def _is_done(props: dict) -> bool:
+        status = ((props.get("Status") or {}).get("status") or {}).get("name", "")
+        return bool((props.get("Done") or {}).get("checkbox")) or status.lower() in DONE_STATUSES
+
     def _sync_tasks(self, rec: SummaryRecord, day_page: str) -> None:
-        existing = [{"id": p["id"], "title": _norm(_plain(p["properties"].get("Task", {}).get("title", []))),
-                     "done": p["properties"].get("Done", {}).get("checkbox", False)}
+        col = TASK_STYLE[self.layout.tasks_style]["title"]
+        project = None
+        if self.layout.tasks_style == "template" and self.layout.projects_db and rec.data.get("action_items"):
+            project = self._project_for(rec)
+        existing = [{"id": p["id"], "title": _norm(_plain(p["properties"].get(col, {}).get("title", []))),
+                     "done": self._is_done(p["properties"])}
                     for p in self._query(self.layout.tasks_db, {"property": "Key", "rich_text": {"equals": rec.key}})]
         unmatched = list(existing)
         for t in rec.data.get("action_items", []):
@@ -386,10 +498,11 @@ class NotionSink(Sink):
                     best, score = e, s
             if best and score >= TASK_MATCH:
                 unmatched.remove(best)
-                self._req("PATCH", f"/pages/{best['id']}", {"properties": self._task_props(rec, t, day_page, False)})
+                self._req("PATCH", f"/pages/{best['id']}",
+                          {"properties": self._task_props(rec, t, day_page, False, project)})
             else:
                 self._req("POST", "/pages", {"parent": {"database_id": self.layout.tasks_db},
-                                             "properties": self._task_props(rec, t, day_page, True)})
+                                             "properties": self._task_props(rec, t, day_page, True, project)})
         for e in unmatched:
             if not e["done"]:  # a task that disappeared from the summary; done ones stay as history
                 self._archive(e["id"])
@@ -453,11 +566,16 @@ class NotionSink(Sink):
         kids.append(_block("heading_3", L["open_tasks"]))
         tasks = []
         if self.layout.tasks_db:
-            open_tasks = self._query(self.layout.tasks_db, {"property": "Done", "checkbox": {"equals": False}},
-                                     [{"property": "Due", "direction": "ascending"}], limit=20)
+            if self.layout.tasks_style == "template":
+                flt = {"and": [{"property": "Key", "rich_text": {"is_not_empty": True}}] + [
+                    {"property": "Status", "status": {"does_not_equal": s}} for s in ("Done", "Archived")]}
+            else:
+                flt = {"property": "Done", "checkbox": {"equals": False}}
+            open_tasks = self._query(self.layout.tasks_db, flt, [{"property": "Due", "direction": "ascending"}],
+                                     limit=20)
             for p in open_tasks:
                 pr = p["properties"]
-                owner = _plain(pr.get("Owner", {}).get("rich_text", []))
+                owner = _plain(pr.get(TASK_STYLE[self.layout.tasks_style]["owner"], {}).get("rich_text", []))
                 due = (pr.get("Due", {}).get("date") or {}).get("start")
                 chat = (pr.get("Chat", {}).get("select") or {}).get("name", "")
                 tail = " · ".join(x for x in (owner, due and f"{L['due']} {due}", chat) if x)
