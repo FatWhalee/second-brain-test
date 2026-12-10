@@ -89,6 +89,12 @@ TASK_STYLE = {
 }
 PRIORITY = {"high": "High", "medium": "Medium", "low": "Low"}
 
+PAGE_GUIDE = ("Start with the Overview below: what's new, open tasks and recent decisions. "
+              "It updates itself after every sync.")
+HINT_DAYS = "📅 One row = one chat on one day. Click a row's title to read that day's summary."
+HINT_WEEKS = "🗓 One row = one chat for one week: key decisions, progress, what is still open."
+HINT_TASKS = "✅ All tasks from the chats. Open it for a board: drag a task to In Progress or Done."
+
 
 # ------------------------------------------------------------------ helpers
 def _rt(text: str, **annotations) -> list[dict]:
@@ -107,6 +113,10 @@ def _mention(page_id: str) -> dict:
 
 def _plain(rich: list[dict]) -> str:
     return "".join(x.get("plain_text") or x.get("text", {}).get("content", "") for x in rich or [])
+
+
+def _nid(x: str | None) -> str:
+    return (x or "").replace("-", "")
 
 
 def _plain_title(block: dict) -> str:
@@ -146,6 +156,7 @@ class NotionLayout:
     tasks_db: str | None = None
     weeks_db: str | None = None
     projects_db: str | None = None   # only with the "Projects & Tasks" template
+    tasks_page: str | None = None    # the template's page (holds its Tasks and Projects databases)
     tasks_style: str = "simple"      # simple (own Tasks database) | template (Notion "Projects & Tasks")
 
     @classmethod
@@ -247,7 +258,46 @@ class NotionSink(Sink):
                 "parent": parent, "title": _rt("Weekly digests"), "icon": {"type": "emoji", "emoji": "🗓"},
                 "properties": WEEKS_PROPS})["id"]
             done.append("created Weekly digests")
+        done += self.tidy()
         lay.save(layout_path)
+        return done
+
+    # --------------------------------------------------------------- tidy
+    def tidy(self) -> list[str]:
+        """Keep the main page readable for anyone: one sidebar entry, a line on how to read it,
+        a one-line hint above each table. Idempotent; never deletes user data."""
+        lay, done = self.layout, []
+        if not lay.parent_page_id:
+            return done
+        # Inline databases are part of the page and do not get their own sidebar entries.
+        for db in (lay.days_db, lay.weeks_db) + ((lay.tasks_db,) if lay.tasks_style == "simple" else ()):
+            if db and not self._req("GET", f"/databases/{db}").get("is_inline"):
+                self._req("PATCH", f"/databases/{db}", {"is_inline": True})
+                done.append(f"database {db[:8]} shown inside the page (no separate sidebar entry)")
+        page = self._children(lay.parent_page_id)
+        if page and page[0].get("type") == "paragraph" and not _plain(page[0]["paragraph"].get("rich_text", [])):
+            self._req("PATCH", f"/blocks/{page[0]['id']}", {"paragraph": {"rich_text": _rt(PAGE_GUIDE, color="gray")}})
+            done.append("added a one-line guide at the top of the page")
+        hints = {_nid(lay.days_db): HINT_DAYS, _nid(lay.weeks_db): HINT_WEEKS}
+        if lay.tasks_style == "template" and lay.tasks_page:
+            hints[_nid(lay.tasks_page)] = HINT_TASKS
+        elif lay.tasks_db:
+            hints[_nid(lay.tasks_db)] = HINT_TASKS
+        page = self._children(lay.parent_page_id)
+        for i, b in enumerate(page):
+            hint = hints.get(_nid(b["id"]))
+            if not hint or i == 0:
+                continue
+            prev = page[i - 1]
+            if prev.get("type") == "paragraph" and _plain(prev["paragraph"].get("rich_text", [])) == hint:
+                continue
+            self._append(lay.parent_page_id, [_block("paragraph", rich=_rt(hint, color="gray"))], after=prev["id"])
+            done.append(f"hint above {b.get('type')}")
+        if lay.tasks_page:  # the template's own "Notion Tip" texts: not needed once it holds real tasks
+            for b in self._children(lay.tasks_page):
+                if b.get("type") in ("paragraph", "bulleted_list_item", "callout", "divider"):
+                    self._req("DELETE", f"/blocks/{b['id']}")
+                    done.append("removed template tip text")
         return done
 
     def _upgrade_days_db(self) -> list[str]:
@@ -312,7 +362,8 @@ class NotionSink(Sink):
                         self._archive(p["id"]); n += 1
             if n:
                 done.append(f"{n} demo rows of the template moved to Notion trash")
-        lay.tasks_db, lay.projects_db, lay.tasks_style = tasks, projects, "template"
+        lay.tasks_db, lay.projects_db, lay.tasks_style, lay.tasks_page = tasks, projects, "template", template_page
+        done += self.tidy()
         done += self._name_back_relation()
         lay.save(layout_path)
         return done

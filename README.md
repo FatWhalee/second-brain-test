@@ -183,6 +183,9 @@ Second brain
 └── 🗓 Weekly digests      one row per chat-week: key decisions, progress, still open
 ```
 
+- **One page, one sidebar entry.** The tables are inline databases, so the Notion sidebar shows only
+  the main page (and the task tracker page). A gray line at the top says how to read the page, and a
+  one-line hint sits above each table. `notion-setup` keeps this tidy and is safe to rerun.
 - **The row title is the point of the day** ("Deadline moved to Friday; README review by Danil"),
   so the table reads like a news feed. The importance is both a colored column and the page icon.
 - **A daily page** opens with a callout holding the headline, then Summary → Decisions → Tasks →

@@ -77,10 +77,11 @@ class FakeNotion:
             did = self._id("db")
             self.dbs[did] = body
             return httpx.Response(200, json={"id": did})
-        if parts[0] == "databases" and len(parts) == 2:
-            return httpx.Response(200, json={"id": parts[1], "properties": self.dbs.get(parts[1], {}).get(
-                "properties", {})})
-        if parts[0] == "databases" and parts[2] == "query":
+        if parts[0] == "databases" and len(parts) == 2 and m == "GET":
+            db = self.dbs.get(parts[1], {})
+            return httpx.Response(200, json={"id": parts[1], "properties": db.get("properties", {}),
+                                             "is_inline": db.get("is_inline", False)})
+        if parts[0] == "databases" and len(parts) == 3 and parts[2] == "query":
             f = body.get("filter") or {}
             res = []
             for pid, p in self.pages.items():
@@ -119,6 +120,15 @@ class FakeNotion:
             else:
                 kids += new
             return httpx.Response(200, json={"results": new})
+        if parts[0] == "blocks" and m == "PATCH":
+            for kids in self.children.values():
+                for b in kids:
+                    if b.get("id") == parts[1]:
+                        b.update(body)
+            return httpx.Response(200, json={})
+        if parts[0] == "databases" and m == "PATCH" and len(parts) == 2:
+            self.dbs.setdefault(parts[1], {}).update({k: v for k, v in body.items() if k == "is_inline"})
+            return httpx.Response(200, json={})
         if parts[0] == "blocks" and m == "DELETE":
             for kids in self.children.values():
                 kids[:] = [b for b in kids if b.get("id") != parts[1]]
@@ -147,6 +157,13 @@ class NotionLayoutTests(unittest.TestCase):
                                sleep=lambda s: None)
         self.sink.setup("parent1", self.tmp / "notion.json")
         self.lay = self.sink.layout
+
+    def test_page_is_tidy_and_tidy_is_idempotent(self):
+        dbs = [self.lay.days_db, self.lay.tasks_db, self.lay.weeks_db]
+        self.assertTrue(all(self.api.dbs[d].get("is_inline") for d in dbs))
+        before = len(self.api.children["parent1"])
+        self.sink.setup("parent1", self.tmp / "notion.json")
+        self.assertEqual(len(self.api.children["parent1"]), before)   # hints are not added twice
 
     def test_setup_creates_three_databases_and_is_rerunnable(self):
         self.assertTrue(self.lay.days_db and self.lay.tasks_db and self.lay.weeks_db)
