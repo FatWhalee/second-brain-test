@@ -365,6 +365,21 @@ counters, never message text.
 | 6. Next day, 6 new messages in the group | only the 6 new ones fetched, 2 of them noise, 1 LLM call (the new day only), 1 new page; yesterday's page untouched |
 | 7. Rerun | 0 / 0 / 0 again |
 | 8. `verify` | 2 days → 2 Notion pages, 2 Markdown files, 0 duplicates |
+| 9. A second group added to `chats.include` | `chats --synced` lists both groups |
+| 10. Second group, first sync | 19 new messages; 1 day summary + 1 weekly digest (2 LLM calls); the first group untouched |
+| 11. A message edited in Telegram | caught as 1 edited message; only that day and its week redone (2 LLM calls), same Notion pages and tasks updated |
+| 12. Rerun | 0 / 0 / 0 for both groups |
+| 13. `verify` | 3 days + 2 weeks → 5 Notion pages, 5 Markdown files, 0 duplicates |
+
+Steps 10 and 11 are shown as recorded in the run history (`runs` table), because they were run by
+hand while testing; steps 9, 12 and 13 were executed for the log. Between steps 8 and 9 the first
+group was renamed in Telegram (a typo fix): its pages were re-delivered with the new title, with no
+LLM calls and no new pages.
+
+The second group's test dialog (a client landing page) was written to exercise the filters: a
+decision changed later in the chat (ads budget 500 → 700 USD, only 700 is kept), tasks with relative
+deadlines ("by Monday" → a date), an open question, a link, a phone number (masked before the LLM)
+and acknowledgements ("ok", "👍", "thanks", filtered as noise).
 
 This run started after an earlier trial run whose local state had been reset. The Notion page
 already existed, so the first run **updated** it (found by `Key`) instead of creating a second one:

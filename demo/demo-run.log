@@ -349,3 +349,150 @@ RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written
   },
   "verdict": "OK: no duplicates"
 }
+
+===== 9. A second group added to config.yaml (chats.include)  [2026-12-10 14:46:47] =====
+synced  type              chat_id  title
+yes     group         -5570730715  Second brain group - TEST 2
+yes     group         -5414132607  Second brain group - TEST
+
+2 of 20 chats selected for sync (chats.include in config.yaml)
+
+===== 10. First sync of the second group and 11. a message edited in Telegram, then synced (both as recorded in the run history)  [2026-12-10 14:46:51] =====
+--- 10. Second group, first sync: 19 new messages, 1 day + 1 weekly digest (2 LLM calls)
+{
+  "run_id": 24,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T12:30:25+00:00",
+  "finished_at": "2026-12-10T12:30:41+00:00",
+  "totals": {
+    "fetched": 19,
+    "inserted": 19,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "summaries": {
+    "summarized": 1,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 2,
+    "deferred_open_day": 0,
+    "weekly": 1
+  },
+  "errors": []
+}
+--- 11. One message edited in Telegram: caught as 'updated', only that day and week redone
+{
+  "run_id": 26,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T12:42:57+00:00",
+  "finished_at": "2026-12-10T12:43:30+00:00",
+  "totals": {
+    "fetched": 0,
+    "inserted": 0,
+    "updated": 1,
+    "duplicates": 0
+  },
+  "summaries": {
+    "summarized": 1,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 2,
+    "deferred_open_day": 0,
+    "weekly": 1
+  },
+  "errors": []
+}
+
+===== 12. Rerun right away: nothing new in either group  [2026-12-10 14:46:51] =====
+2026-12-10 14:46:54,257 INFO tgbrain.sync: run 27 started (cli)
+2026-12-10 14:46:55,702 INFO tgbrain.sync: run 27 ok: {'fetched': 0, 'inserted': 0, 'updated': 0, 'duplicates': 0} | summaries {'summarized': 0, 'unchanged': 0, 'noise_only': 0, 'failed': 0, 'llm_calls': 0, 'deferred_open_day': 0, 'weekly': 0} | deliveries {'notion': {'created_or_updated': 0, 'failed': 0, 'overview': 'unchanged'}, 'markdown': {'created_or_updated': 0, 'failed': 0, 'overview': 'unchanged'}}
+
+RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written, 0 unchanged, 0 LLM calls | deliveries: notion 0, markdown 0
+{
+  "run_id": 27,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T12:46:54+00:00",
+  "finished_at": "2026-12-10T12:46:55+00:00",
+  "totals": {
+    "fetched": 0,
+    "inserted": 0,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "-5570730715": {
+      "title": "Second brain group - TEST 2",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    },
+    "-5414132607": {
+      "title": "Second brain group - TEST",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    }
+  },
+  "summaries": {
+    "summarized": 0,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 0,
+    "deferred_open_day": 0,
+    "weekly": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 0,
+      "failed": 0,
+      "overview": "unchanged"
+    },
+    "markdown": {
+      "created_or_updated": 0,
+      "failed": 0,
+      "overview": "unchanged"
+    }
+  },
+  "errors": []
+}
+
+===== 13. Duplicate check across both groups (SQLite, Notion, Markdown)  [2026-12-10 14:46:55] =====
+{
+  "local": {
+    "duplicate_messages": 0,
+    "duplicate_summaries": 0,
+    "duplicate_deliveries": 0,
+    "messages_above_cursor": 0
+  },
+  "counts": {
+    "messages": 38,
+    "noise_messages": 9,
+    "summaries": 3,
+    "weekly_summaries": 2,
+    "pending_days": 0,
+    "deliveries": 10
+  },
+  "sinks": {
+    "notion": {
+      "objects": 5,
+      "keys": 5,
+      "duplicate_keys": {}
+    },
+    "markdown": {
+      "objects": 5,
+      "keys": 5,
+      "duplicate_keys": {}
+    }
+  },
+  "verdict": "OK: no duplicates"
+}
