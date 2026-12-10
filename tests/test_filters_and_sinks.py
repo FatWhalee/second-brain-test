@@ -11,7 +11,7 @@ from tgbrain.config import NoiseCfg
 from tgbrain.models import ChatInfo, Message, SummaryRecord
 from tgbrain.noise import is_noise
 from tgbrain.redact import redact
-from tgbrain.sinks.notion import NotionSink
+from tgbrain.sinks.notion import NotionLayout, NotionSink
 from tgbrain.sync import match_chat
 
 
@@ -104,7 +104,7 @@ class NotionTests(unittest.TestCase):
                 return httpx.Response(200, json={"results": [], "has_more": False})
             return httpx.Response(400, json={"message": path})
 
-        self.sink = NotionSink("secret_x", "db1", client=httpx.Client(transport=httpx.MockTransport(handler)),
+        self.sink = NotionSink("secret_x", NotionLayout(days_db="db1"), client=httpx.Client(transport=httpx.MockTransport(handler)),
                                sleep=lambda s: None)
         self.rec = SummaryRecord(-100, "Team, Backend", "group", "2026-12-08",
                                  {"headline": "h", "summary": "s", "decisions": [], "action_items": [],

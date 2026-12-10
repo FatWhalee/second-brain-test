@@ -39,23 +39,29 @@ class StoredMessage:
 
 @dataclass
 class SummaryRecord:
-    """One (chat, day) summary as stored locally and pushed to sinks."""
+    """One summary as stored locally and pushed to sinks: a (chat, day) or a (chat, week)."""
 
     chat_id: int
     chat_title: str
     chat_type: str
-    day: str              # YYYY-MM-DD in the configured timezone
-    data: dict            # structured LLM output (see summarizer.SCHEMA)
-    msg_count: int
+    day: str              # YYYY-MM-DD in the configured timezone (for a week: its Monday)
+    data: dict            # structured LLM output (summarizer.SCHEMA or WEEK_SCHEMA)
+    msg_count: int        # for a week: number of days it covers
     noise_count: int
     model: str
     input_hash: str
     updated_at: str = ""
+    kind: str = "day"     # day | week
 
     @property
     def key(self) -> str:
         """Stable identity used for idempotent upserts in every sink."""
-        return f"{self.chat_id}:{self.day}"
+        return f"{self.chat_id}:{self.day}" if self.kind == "day" else f"{self.chat_id}:week:{self.day}"
+
+    @property
+    def delivery_day(self) -> str:
+        """Value of deliveries.day: the day itself, or 'week:<monday>'."""
+        return self.day if self.kind == "day" else f"week:{self.day}"
 
 
 @dataclass
@@ -63,7 +69,7 @@ class RunReport:
     trigger: str
     status: str = "ok"    # ok | partial | skipped_locked | failed
     chats: dict = field(default_factory=dict)
-    summaries: dict = field(default_factory=lambda: {"summarized": 0, "unchanged": 0, "noise_only": 0, "failed": 0, "llm_calls": 0, "deferred_open_day": 0})
+    summaries: dict = field(default_factory=lambda: {"summarized": 0, "unchanged": 0, "noise_only": 0, "failed": 0, "llm_calls": 0, "deferred_open_day": 0, "weekly": 0})
     deliveries: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
     run_id: int | None = None

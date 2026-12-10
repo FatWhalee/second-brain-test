@@ -199,5 +199,16 @@ async def search_summaries(ctx: Context, query: str, limit: int = 20) -> list[di
     return [_fmt(r) for r in _engine(ctx).store.summaries(query=query, limit=min(limit, 100))]
 
 
+@mcp.tool()
+async def get_weekly_summaries(ctx: Context, chat: str | None = None, limit: int = 8) -> list[dict]:
+    """Weekly digests (key decisions, progress, what is still open), newest week first.
+
+    Built from the daily summaries during sync. chat: optional id/title."""
+    engine = _engine(ctx)
+    chat_id = (await _chat(engine, chat)).chat_id if chat else None
+    return [{"chat": r.chat_title, "chat_id": r.chat_id, "week_start": r.day, "days": r.msg_count, **r.data}
+            for r in engine.store.weekly(chat_id, limit=min(limit, 52))]
+
+
 def main() -> None:
     mcp.run()  # stdio transport

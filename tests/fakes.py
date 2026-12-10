@@ -75,9 +75,14 @@ class FakeClaude:
             raise SummaryError("simulated outage")
         self.requests.append(kw)
         user = kw["messages"][0]["content"]
+        if "key_decisions" in kw["output_config"]["format"]["schema"]["properties"]:
+            data = {"headline": "week", "summary": "Week summary.", "key_decisions": ["ship v2"],
+                    "progress": ["deployed"], "still_open": [], "topics": ["release"], "importance": "medium"}
+            return SimpleNamespace(stop_reason="end_turn",
+                                   content=[SimpleNamespace(type="text", text=json.dumps(data))])
         n = user.count("\n#")
         data = {"headline": f"{n} messages", "summary": "Test summary.", "decisions": ["ship v2"],
-                "action_items": [{"task": "deploy", "owner": "Ivan", "due": ""}], "open_questions": [],
+                "action_items": [{"task": "deploy", "owner": "Ivan", "due": "", "due_date": ""}], "open_questions": [],
                 "facts_and_links": [], "topics": ["release"], "importance": "medium", "noise_only": False}
         return SimpleNamespace(stop_reason="end_turn",
                                content=[SimpleNamespace(type="text", text=json.dumps(data))])
@@ -118,13 +123,14 @@ class MemorySink(Sink):
 class Env:
     """A temp workspace with config, store, fake source, fake LLM and memory sink."""
 
-    def __init__(self, extra_yaml: str = "", now: datetime = T0 + timedelta(hours=5)):
+    def __init__(self, extra_yaml: str = "", now: datetime = T0 + timedelta(hours=5), weekly: bool = False):
         self.dir = Path(tempfile.mkdtemp(prefix="tgbrain-test-"))
         (self.dir / "config.yaml").write_text(
             "data_dir: data\n"
             "chats:\n  include: [-100, '@olena']\n  send_allowlist: ['Team Backend']\n"
             "sync:\n  timezone: Europe/Kyiv\n  batch_size: 3\n  edit_window: 5\n  backfill_days: 2\n"
             f"llm:\n  prompt_file: {ROOT / 'prompts' / 'daily_summary.md'}\n"
+            f"weekly:\n  enabled: {str(weekly).lower()}\n  prompt_file: {ROOT / 'prompts' / 'weekly_summary.md'}\n"
             "sinks:\n  enabled: []\n" + extra_yaml, encoding="utf-8")
         self.cfg = load_config(self.dir / "config.yaml")
         self.source = FakeSource()

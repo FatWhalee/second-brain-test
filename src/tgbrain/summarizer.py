@@ -35,9 +35,10 @@ SCHEMA = {
                 "properties": {
                     "task": {"type": "string"},
                     "owner": {"type": "string"},
-                    "due": {"type": "string"},
+                    "due": {"type": "string", "description": "Deadline as said in the chat, or empty"},
+                    "due_date": {"type": "string", "description": "Deadline as YYYY-MM-DD, or empty"},
                 },
-                "required": ["task", "owner", "due"],
+                "required": ["task", "owner", "due", "due_date"],
                 "additionalProperties": False,
             },
         },
@@ -49,6 +50,21 @@ SCHEMA = {
     },
     "required": ["headline", "summary", "decisions", "action_items", "open_questions",
                  "facts_and_links", "topics", "importance", "noise_only"],
+    "additionalProperties": False,
+}
+
+WEEK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string", "description": "One line: the main point of the week"},
+        "summary": {"type": "string"},
+        "key_decisions": {"type": "array", "items": {"type": "string"}},
+        "progress": {"type": "array", "items": {"type": "string"}, "description": "What got done or moved"},
+        "still_open": {"type": "array", "items": {"type": "string"}, "description": "Tasks and questions not closed"},
+        "topics": {"type": "array", "items": {"type": "string"}},
+        "importance": {"type": "string", "enum": ["low", "medium", "high"]},
+    },
+    "required": ["headline", "summary", "key_decisions", "progress", "still_open", "topics", "importance"],
     "additionalProperties": False,
 }
 
@@ -66,6 +82,8 @@ class Summarizer:
         self.cfg = cfg
         self.client = client or anthropic.Anthropic(max_retries=4)
         self.prompt_template = cfg.prompt_path.read_text(encoding="utf-8")
+        wp = cfg.weekly_prompt_path
+        self.week_template = wp.read_text(encoding="utf-8") if wp.exists() else ""
         self.tz = ZoneInfo(cfg.sync.timezone)
         self.calls = 0
 
@@ -74,6 +92,7 @@ class Summarizer:
         h = hashlib.sha256()
         h.update(self.cfg.llm.model.encode())
         h.update(self.prompt_template.encode())
+        h.update(json.dumps(SCHEMA, sort_keys=True).encode())
         h.update(f"{self.cfg.llm.redact}|{self.cfg.llm.language}".encode())
         for m in msgs:
             h.update(f"\x1e{m.msg_id}\x1f{m.sender_name}\x1f{m.text}".encode())
@@ -105,7 +124,7 @@ class Summarizer:
         return chunks
 
     # ---------------------------------------------------------------- LLM
-    def _call(self, system: str, user: str) -> dict:
+    def _call(self, system: str, user: str, schema: dict = SCHEMA) -> dict:
         self.calls += 1
         try:
             resp = self.client.messages.create(
@@ -113,7 +132,7 @@ class Summarizer:
                 max_tokens=8000,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-                output_config={"effort": self.cfg.llm.effort, "format": {"type": "json_schema", "schema": SCHEMA}},
+                output_config={"effort": self.cfg.llm.effort, "format": {"type": "json_schema", "schema": schema}},
             )
         except anthropic.AuthenticationError as e:
             raise SummaryError("Claude API key is missing or invalid (ANTHROPIC_API_KEY)") from e
@@ -151,3 +170,29 @@ class Summarizer:
             result = self._call(system, MERGE_NOTE + "\n<partials>\n" +
                                 json.dumps(parts, ensure_ascii=False) + "\n</partials>")
         return result, {"chunks": len(chunks), "redacted": hidden}
+
+    # ---------------------------------------------------------------- weekly
+    def week_hash(self, days: list) -> str:
+        """Hash of the daily summaries a weekly digest is built from (+ prompt, model, language)."""
+        h = hashlib.sha256()
+        h.update(f"{self.cfg.llm.model}|{self.cfg.llm.language}".encode())
+        h.update(self.week_template.encode())
+        h.update(json.dumps(WEEK_SCHEMA, sort_keys=True).encode())
+        for r in sorted(days, key=lambda r: r.day):
+            h.update(f"\x1e{r.day}\x1f{r.input_hash}".encode())
+        return h.hexdigest()[:20]
+
+    def summarize_week(self, chat: ChatInfo, week: str, days: list) -> dict:
+        """Weekly digest built from the week's daily summaries (not from raw messages: cheap)."""
+        if not self.week_template:
+            raise SummaryError("weekly prompt file not found")
+        system = self.week_template
+        for key, val in {"chat_title": chat.title, "chat_type": chat.type, "week": week,
+                         "language": self.cfg.llm.language}.items():
+            system = system.replace("{" + key + "}", val)
+        payload = [{"day": r.day, **{k: r.data.get(k) for k in (
+            "headline", "summary", "decisions", "action_items", "open_questions", "facts_and_links")}}
+            for r in sorted(days, key=lambda r: r.day)]
+        user = ("Daily summaries of the week, oldest first:\n<days>\n" +
+                json.dumps(payload, ensure_ascii=False, indent=1) + "\n</days>")
+        return self._call(system, user, WEEK_SCHEMA)

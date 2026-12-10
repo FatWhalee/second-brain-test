@@ -94,16 +94,29 @@ def _resummarize(cfg, chat) -> None:
     print(f"{n} days marked; the next sync re-summarizes those whose input or prompt changed.")
 
 
-def _notion_setup(cfg, parent: str) -> None:
-    from .sinks.notion import NotionSink
+def _notion_setup(cfg, parent: str | None, republish: bool) -> None:
+    from .sinks.notion import NotionLayout, NotionSink
+    from .store import Store
 
     if not cfg.secrets.notion_token:
         sys.exit("Set NOTION_TOKEN in .env first")
-    m = re.search(r"([0-9a-f]{32})", parent.replace("-", ""))
-    if not m:
-        sys.exit("Pass the parent page URL or its 32-character id")
-    db_id = NotionSink(cfg.secrets.notion_token, "x").create_database(m.group(1))
-    print(f"Created Notion database. Add this line to .env:\nNOTION_DATABASE_ID={db_id}")
+    layout = NotionLayout.load(cfg.notion_layout_path) or NotionLayout(days_db=cfg.secrets.notion_database_id)
+    parent_id = None
+    if parent:
+        m = re.search(r"([0-9a-f]{32})", parent.replace("-", ""))
+        if not m:
+            sys.exit("Pass the parent page URL or its 32-character id")
+        parent_id = m.group(1)
+    if not (parent_id or layout.parent_page_id):
+        sys.exit("Pass --parent <page URL> (the page shared with your integration)")
+    sink = NotionSink(cfg.secrets.notion_token, layout)
+    sink.language = cfg.llm.language
+    for line in sink.setup(parent_id or layout.parent_page_id, cfg.notion_layout_path) or ["nothing to change"]:
+        print("-", line)
+    print(f"Layout saved to {cfg.notion_layout_path}")
+    if republish:
+        n = Store(cfg.db_path, cfg.sync.timezone).reset_deliveries("notion")
+        print(f"{n} Notion pages will be rewritten in the new format on the next sync (no LLM calls).")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -122,8 +135,9 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("verify", help="check for duplicates locally and in every sink")
     r = sub.add_parser("resummarize", help="mark days for re-summarizing (after a prompt change)")
     r.add_argument("--chat", help="chat id (default: all chats)")
-    n = sub.add_parser("notion-setup", help="create the Notion database under a page")
-    n.add_argument("--parent", required=True, help="parent page URL or id (share it with your integration)")
+    n = sub.add_parser("notion-setup", help="create or upgrade the Notion workspace (safe to run again)")
+    n.add_argument("--parent", help="parent page URL or id (share it with your integration)")
+    n.add_argument("--republish", action="store_true", help="rewrite all existing pages on the next sync")
     sub.add_parser("serve", help="run the MCP server over stdio")
     a = p.parse_args(argv)
 
@@ -151,7 +165,7 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "resummarize":
         _resummarize(cfg, a.chat)
     elif a.cmd == "notion-setup":
-        _notion_setup(cfg, a.parent)
+        _notion_setup(cfg, a.parent, a.republish)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from .models import ChatInfo, RunReport, SummaryRecord
 from .noise import is_noise
 from .sinks.base import Sink
 from .sources.base import Source
-from .store import Store
+from .store import Store, week_start
 from .summarizer import Summarizer, SummaryError
 
 log = logging.getLogger(__name__)
@@ -109,6 +109,8 @@ class SyncEngine:
                 await self._ingest(report, only)
             if "summarize" in phases:
                 await self._summarize(report)
+                if self.cfg.weekly.enabled:
+                    await self._weekly(report)
             if "deliver" in phases:
                 await self._deliver(report)
             if report.errors:
@@ -212,11 +214,41 @@ class SyncEngine:
             s["summarized"] += 1
             self.store.refresh_lock(LOCK, self.owner, self.cfg.sync.lock_ttl_seconds)
 
+    # ------------------------------------------------------------ weekly
+    async def _weekly(self, report: RunReport) -> None:
+        """Weekly digests from daily summaries; rebuilt only when a day of that week changed."""
+        if self.summarizer is None or not self.summarizer.week_template:
+            return
+        this_week = week_start(self.store.local_day(self.now()))
+        for (chat_id, week), _hashes in self.store.week_inputs().items():
+            if week == this_week and not self.cfg.weekly.include_current_week:
+                continue
+            end = (datetime.fromisoformat(week) + timedelta(days=6)).date().isoformat()
+            days = [r for r in self.store.summaries(chat_id, week, end, limit=7) if not r.data.get("noise_only")]
+            if not days:
+                continue
+            h = self.summarizer.week_hash(days)
+            if self.store.get_weekly_hash(chat_id, week) == h:
+                continue
+            chat = self.store.get_chat(chat_id) or ChatInfo(chat_id, str(chat_id), "unknown")
+            calls_before = self.summarizer.calls
+            try:
+                data = await asyncio.to_thread(self.summarizer.summarize_week, chat, week, days)
+            except SummaryError as e:
+                report.errors.append(f"weekly {chat_id} {week}: {e}")
+                continue
+            finally:
+                report.summaries["llm_calls"] += self.summarizer.calls - calls_before
+            self.store.save_weekly(SummaryRecord(chat_id, chat.title, chat.type, week, data, len(days), 0,
+                                                 self.cfg.llm.model, h, kind="week"))
+            report.summaries["weekly"] += 1
+
     # ----------------------------------------------------------- deliver
     async def _deliver(self, report: RunReport) -> None:
         for sink in self.sinks:
             d = report.deliveries.setdefault(sink.name, {"created_or_updated": 0, "failed": 0})
-            for rec, ext in self.store.pending_deliveries(sink.name):
+            pending = self.store.pending_deliveries(sink.name) + self.store.pending_week_deliveries(sink.name)
+            for rec, ext in pending:
                 try:
                     new_id = await asyncio.to_thread(sink.upsert, rec, ext)
                 except Exception as e:
@@ -225,4 +257,10 @@ class SyncEngine:
                     continue  # stays pending -> retried next run
                 self.store.save_delivery(sink.name, rec, new_id)
                 d["created_or_updated"] += 1
+            # Overview / dashboard: rewritten only when its content actually changed.
+            try:
+                changed = await asyncio.to_thread(sink.finalize, self.store, self.store.local_day(self.now()))
+                d["overview"] = "updated" if changed else "unchanged"
+            except Exception as e:
+                report.errors.append(f"{sink.name} overview: {type(e).__name__}: {e}")
             self.store.refresh_lock(LOCK, self.owner, self.cfg.sync.lock_ttl_seconds)

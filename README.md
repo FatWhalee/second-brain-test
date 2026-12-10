@@ -2,14 +2,16 @@
 
 An MCP server for a personal "second brain". It connects to Telegram (groups and DMs) as the
 user, pulls new messages incrementally, turns each chat-day into a short structured **daily
-summary** with Claude (decisions, tasks, open questions, facts) and stores it in a Notion
-database (and/or Markdown files). An agent (Claude Desktop, Claude Code, Cursor, …) gets tools
+summary** with Claude (decisions, tasks, open questions, facts) and stores it in a small Notion
+workspace (and/or Markdown files): daily summaries, a task list with checkboxes, weekly digests
+and an always-current overview. An agent (Claude Desktop, Claude Code, Cursor, …) gets tools
 to browse chats, send messages, trigger a sync and search the summaries.
 
 - [Features](#features)
 - [Setup, step by step](#setup-step-by-step)
 - [Data flow](#data-flow)
 - [Sync core: guarantees](#sync-core-guarantees)
+- [What it looks like in Notion](#what-it-looks-like-in-notion)
 - [Summaries and noise filtering](#summaries-and-noise-filtering)
 - [Sensitive data and secrets](#sensitive-data-and-secrets)
 - [Customization](#customization)
@@ -29,6 +31,7 @@ to browse chats, send messages, trigger a sync and search the summaries.
 | `sync_status()` | Recent runs, per-chat cursors, pending work, whether a sync is running right now |
 | `get_summaries(chat, date_from, date_to)` | Daily summaries from the knowledge base |
 | `search_summaries(query)` | Search summaries (decisions, tasks, facts, topics, chat title) |
+| `get_weekly_summaries(chat)` | Weekly digests: key decisions, progress, what is still open |
 
 While the server runs, it also syncs **periodically** (`scheduler.interval_minutes`).
 Without the server, `tgbrain sync` does the same (for cron / Windows Task Scheduler).
@@ -75,11 +78,16 @@ The model is set in `config.yaml` → `llm.model`.
 **6. Notion.**
 1. https://www.notion.so/profile/integrations → *New integration* (Internal) → copy the secret into `NOTION_TOKEN`.
 2. Create an empty Notion page (e.g. "Second brain"), then `•••` → *Connections* → add your integration.
-3. Create the database with the right columns:
+3. Create the workspace (three databases and the overview) on that page:
    ```bash
    tgbrain notion-setup --parent "<page link>"
    ```
-   It prints `NOTION_DATABASE_ID=...`; add that line to `.env`.
+   The ids are saved to `data/notion.json` (not secret, nothing to copy). The command is safe to
+   run again: it only adds what is missing and upgrades databases made by older versions.
+   `--republish` rewrites all existing pages in the current format on the next sync (no LLM calls).
+4. Optional, 1 minute of clicks (the Notion API cannot change table views): in *Daily summaries*
+   sort by `Date` descending and hide `Key`; in *Tasks* add a filter `Done` is unchecked and sort by
+   `Due`; in *Weekly digests* hide `Key`.
 
 **7. First run and checks:**
 
@@ -120,13 +128,13 @@ flowchart LR
         direction LR
         ING["1 · Ingest<br/>id &gt; cursor, in batches"]
         NF["Noise filter<br/>(rules, no LLM)"]
-        DB[("SQLite<br/>messages · cursors · dirty_days<br/>summaries · deliveries · runs · locks")]
-        SUM["2 · Summarize<br/>dirty days only,<br/>skipped if input_hash unchanged"]
+        DB[("SQLite<br/>messages · cursors · dirty_days<br/>summaries · weekly · deliveries · runs · locks")]
+        SUM["2 · Summarize<br/>dirty days only, then weeks whose days changed;<br/>skipped if input_hash unchanged"]
         RED["Redaction<br/>phones, cards, e-mails, tokens"]
         DEL["3 · Deliver<br/>only versions a sink has not seen"]
     end
     LLM[[Claude API<br/>structured JSON]]
-    NOTION[(Notion database<br/>1 page = chat + day)]
+    NOTION[(Notion<br/>Overview · Daily summaries<br/>Tasks · Weekly digests)]
     MD[(Markdown<br/>data/summaries)]
     AGENT{{MCP client / agent}}
 
@@ -134,7 +142,7 @@ flowchart LR
     DB --> SUM --> RED --> LLM --> SUM --> DB
     DB --> DEL --> NOTION
     DEL --> MD
-    AGENT <-->|stdio: list_chats, read_messages,<br/>send_message, sync_now, get/search_summaries| Server
+    AGENT <-->|stdio: list_chats, read_messages,<br/>send_message, sync_now,<br/>get/search_summaries, get_weekly_summaries| Server
 ```
 
 A run has three phases. Each phase is idempotent and resumes from what is already committed:
@@ -145,9 +153,40 @@ A run has three phases. Each phase is idempotent and resumes from what is alread
 2. **Summarize.** For every dirty day, take the day's non-noise text and compute `input_hash`
    (messages + prompt text + model + language). If it equals the stored summary's hash, the LLM
    is not called. Otherwise Claude is called, and the summary plus clearing the mark are written
-   in one transaction.
+   in one transaction. Then **weekly digests** are built from the week's daily summaries (not from
+   raw messages, so it is one small call); a week is rebuilt only when one of its days changed.
 3. **Deliver.** Each sink (Notion, Markdown) receives only summaries whose `input_hash` differs
    from what it got before. A redelivery updates the existing page instead of creating a new one.
+   Finally Notion's overview block is rebuilt, but only if its content changed.
+
+## What it looks like in Notion
+
+`tgbrain notion-setup` builds this under the page you share with the integration:
+
+```
+Second brain
+├── 🧠 Overview            auto-rebuilt after each sync: what's new (7 days), open tasks,
+│                          recent decisions, links to weekly digests
+├── 📅 Daily summaries     one row per chat-day
+│     Headline (title) · Date · Chat · Importance (🔴🟡⚪) · Topics · Tasks (links) · Key
+├── ✅ Tasks               one row per task from any chat
+│     Task · Done ☐ · Owner · Due (a real date) · Chat · Day (link to its daily summary)
+└── 🗓 Weekly digests      one row per chat-week: key decisions, progress, still open
+```
+
+- **The row title is the point of the day** ("Deadline moved to Friday; README review by Danil"),
+  so the table reads like a news feed. The importance is both a colored column and the page icon.
+- **A daily page** opens with a callout holding the headline, then Summary → Decisions → Tasks →
+  Open questions → Facts and links. Technical details (message counts, model, key) sit in a
+  collapsed *Details* toggle at the bottom.
+- **Tasks are a real to-do list.** Tick `Done` in Notion and it stays ticked: when a day is
+  re-summarized (new messages, an edit), its tasks are matched to the existing rows by text
+  similarity and updated in place; the `Done` checkbox is never overwritten. A task that disappears
+  from the summary is archived unless it was already done. Deadlines like "Friday" are turned into
+  dates by the model relative to the day of the chat, so the `Due` column can be sorted.
+- **The overview** is one callout block on the main page. It is found by its icon and title, and
+  replaced right after itself, so it keeps the place where you dragged it. It is not rewritten when
+  nothing changed.
 
 ## Sync core: guarantees
 
@@ -165,6 +204,8 @@ A run has three phases. Each phase is idempotent and resumes from what is alread
 | Notion failure | the summary is stored locally; delivery retries without a new LLM call | `deliveries` separate from `summaries` |
 | Page created in Notion, process died before saving its id | the next delivery finds the page by `Key` and updates it | lookup by `Key = chat_id:day` before create |
 | Someone duplicated a Notion page by hand | extra pages are archived (trash, restorable) | self-healing in `NotionSink.upsert` |
+| A day is re-summarized after you ticked its tasks | ticks stay, no duplicate tasks | tasks matched by text, `Done` written only on create |
+| Weekly digests on rerun | 0 LLM calls | week hash = hashes of its daily summaries |
 | A message was edited | the day is re-summarized, the page updated | `edit_window` + `content_hash` |
 
 All of this is covered by tests (`tests/test_sync_core.py`) against a fake messenger.
@@ -234,7 +275,7 @@ src/tgbrain/
   noise.py       noise rules
   redact.py      masking of sensitive data
   sources/       base.py (interface), telegram.py (Telethon)
-  sinks/         base.py, notion.py, markdown.py
+  sinks/         base.py (labels, rendering), notion.py (workspace), markdown.py
 prompts/daily_summary.md
 tests/           fake messenger, fake Claude, mocked Notion API
 scripts/demo.ps1 end-to-end demo run
@@ -251,6 +292,9 @@ scripts/demo.ps1 end-to-end demo run
 | **One summary per (chat, day)**, upserted | A natural unit for reading and for idempotency; the current day keeps updating | A topic spanning several days is split by day (agents use `search_summaries`) |
 | **`input_hash` covers prompt, model and language** | Reruns are free; after a prompt change it is clear what is stale | Changing the prompt does not regenerate old days by itself; run `resummarize` (deliberately, it costs money) |
 | **Notion via REST with a pinned API version** | Independent of SDK changes; idempotency through the `Key` property | An update deletes and rewrites the page's blocks (~20 requests per page) |
+| **Weekly digests from daily summaries**, not from raw messages | One small LLM call per week; reuses already-redacted, de-noised text | Details dropped from a daily summary cannot reappear in the week |
+| **Tasks matched by text similarity** to keep `Done` ticks | Re-summarizing a day never undoes the user's work in Notion | A heavily reworded task becomes a new row (the old one is archived if not done) |
+| **Overview as one rebuilt callout block** | Always current, no extra database, nothing to configure | Edits inside it are overwritten; Notion views (sorting, hidden columns) must be set by hand once |
 | **Markdown sink next to Notion** | Works offline, readable in Obsidian/git, handy for demos and review | Duplicates data (can be disabled in config) |
 | **Scheduler inside the MCP server + CLI for cron** | Works with and without an agent; one lock for both | No sync while the server is down and cron is not set up |
 | **StringSession in a file** instead of Telethon's SQLite session | No session-file lock when the server and cron run at the same time | The entity cache is in memory and is filled by `iter_dialogs` on start |

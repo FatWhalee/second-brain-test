@@ -22,7 +22,8 @@ class MarkdownSink(Sink):
         self.root = Path(root)
 
     def path_for(self, rec: SummaryRecord) -> Path:
-        return self.root / f"{_slug(rec.chat_title)}_{abs(rec.chat_id)}" / f"{rec.day}.md"
+        name = f"{rec.day}.md" if rec.kind == "day" else f"week-{rec.day}.md"
+        return self.root / f"{_slug(rec.chat_title)}_{abs(rec.chat_id)}" / name
 
     def upsert(self, rec: SummaryRecord, external_id: str | None) -> str:
         # Deterministic path = idempotent by construction; keep the old path if the chat was renamed.
@@ -37,8 +38,9 @@ class MarkdownSink(Sink):
             f"importance: {d.get('importance', '')}",
             f"topics: [{', '.join(d.get('topics', []))}]",
             f"key: \"{rec.key}\"",
+            f"kind: {rec.kind}",
             "---",
-            f"# {rec.chat_title} — {rec.day}",
+            f"# {rec.chat_title} — {rec.day}" + (" (week)" if rec.kind == "week" else ""),
             "",
             f"**{d.get('headline', '')}**",
             "",

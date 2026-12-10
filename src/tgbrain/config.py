@@ -46,6 +46,13 @@ class LLMCfg:
 
 
 @dataclass
+class WeeklyCfg:
+    enabled: bool = True
+    include_current_week: bool = True  # keep refreshing the running week as days change
+    prompt_file: str = "prompts/weekly_summary.md"
+
+
+@dataclass
 class NoiseCfg:
     skip_bots: bool = True
     keep_files: bool = True
@@ -77,6 +84,7 @@ class Config:
     sync: SyncCfg
     scheduler: SchedulerCfg
     llm: LLMCfg
+    weekly: WeeklyCfg
     noise: NoiseCfg
     sinks: SinksCfg
     secrets: Secrets
@@ -92,6 +100,15 @@ class Config:
     @property
     def prompt_path(self) -> Path:
         return self.resolve(self.llm.prompt_file)
+
+    @property
+    def weekly_prompt_path(self) -> Path:
+        return self.resolve(self.weekly.prompt_file)
+
+    @property
+    def notion_layout_path(self) -> Path:
+        """Ids of the Notion databases/pages created by `tgbrain notion-setup` (not secret)."""
+        return self.data_dir / "notion.json"
 
     @property
     def markdown_dir(self) -> Path:
@@ -140,6 +157,7 @@ def load_config(path: str | Path | None = None) -> Config:
         sync=_section(SyncCfg, raw.get("sync")),
         scheduler=_section(SchedulerCfg, raw.get("scheduler")),
         llm=_section(LLMCfg, raw.get("llm")),
+        weekly=_section(WeeklyCfg, raw.get("weekly")),
         noise=_section(NoiseCfg, raw.get("noise")),
         sinks=_section(SinksCfg, raw.get("sinks")),
         secrets=secrets,

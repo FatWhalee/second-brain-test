@@ -13,11 +13,12 @@ def build_sinks(cfg: Config) -> list[Sink]:
             from .markdown import MarkdownSink
             sinks.append(MarkdownSink(cfg.markdown_dir))
         elif name == "notion":
-            from .notion import NotionSink
-            if not cfg.secrets.notion_token or not cfg.secrets.notion_database_id:
-                raise RuntimeError("Notion sink enabled but NOTION_TOKEN / NOTION_DATABASE_ID are not set "
-                                   "(run `tgbrain notion-setup --parent <page>` first)")
-            sinks.append(NotionSink(cfg.secrets.notion_token, cfg.secrets.notion_database_id))
+            from .notion import NotionLayout, NotionSink
+            layout = NotionLayout.load(cfg.notion_layout_path) or NotionLayout(days_db=cfg.secrets.notion_database_id)
+            if not cfg.secrets.notion_token or not layout.days_db:
+                raise RuntimeError("Notion sink enabled but not set up: put NOTION_TOKEN in .env and run "
+                                   "`tgbrain notion-setup --parent <page>`")
+            sinks.append(NotionSink(cfg.secrets.notion_token, layout))
         else:
             raise ValueError(f"Unknown sink: {name}")
     for s in sinks:

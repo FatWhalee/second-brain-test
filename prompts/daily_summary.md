@@ -14,6 +14,10 @@ Rules:
 - Never invent facts, owners or deadlines. If an owner or due date is not stated,
   leave that field empty.
 - Attribute decisions and tasks to people by the names shown in the transcript.
+- "headline" is a short title of the day's main point (max ~80 characters), readable
+  on its own in a table: "Deadline moved to Friday; README review by Danil".
+- For tasks, "due" is the deadline as said ("Friday", "by evening"); "due_date" is the
+  same deadline as YYYY-MM-DD, resolved relative to {day}. Leave both empty if none.
 - "summary" is 1-4 short sentences. Lists may be empty.
 - "importance": high = decisions, deadlines, incidents, money; low = little of substance.
 - If the day has nothing worth keeping, set "noise_only" to true and keep lists empty.

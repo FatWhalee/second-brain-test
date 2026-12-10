@@ -38,6 +38,11 @@ llm:
   max_input_chars: 60000       # longer days are summarized in parts, then merged
   redact: true                 # mask phones, cards, e-mails, tokens before sending to the LLM
 
+weekly:
+  enabled: true                # weekly digest per chat, built from its daily summaries (1 small LLM call)
+  include_current_week: true   # keep the running week up to date as days change
+  prompt_file: prompts/weekly_summary.md
+
 noise:
   skip_bots: true
   keep_files: true             # "[file: report.pdf]" counts as content

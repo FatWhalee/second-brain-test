@@ -1,9 +1,18 @@
-"""Notion database sink: one page per (chat, day), found by the "Key" property.
+"""Notion sink: a small "second brain" workspace under one parent page.
+
+Layout (created/upgraded by `tgbrain notion-setup`, ids kept in data/notion.json):
+
+    Second brain (parent page)
+    ├── 🧠 Overview callout   what's new, open tasks, recent decisions, weekly links (auto-rebuilt)
+    ├── 📅 Daily summaries    one row per chat-day; title = the day's headline
+    ├── ✅ Tasks              one row per task, checkbox "Done", owner, due date, link to its day
+    └── 🗓 Weekly digests     one row per chat-week
 
 Idempotency without duplicates even if the process dies between "page created" and
-"page id saved locally": before creating, the sink queries the database for the Key.
-If duplicates exist anyway (e.g. someone duplicated a page by hand) the extra pages are
-archived (Notion trash, restorable), not deleted.
+"page id saved locally": before creating, the sink looks the page up by its "Key"
+property. Extra pages with the same Key (e.g. duplicated by hand) are archived (Notion
+trash, restorable), not deleted. Tasks keep the user's "Done" checkbox across re-summaries:
+re-generated tasks are matched to existing ones by text similarity.
 
 Uses the Notion REST API directly via httpx with a pinned API version, to stay
 independent of SDK changes. Rate limit (~3 req/s) and 5xx are retried with backoff.
@@ -11,55 +20,131 @@ independent of SDK changes. Rate limit (~3 req/s) and 5xx are retried with backo
 
 from __future__ import annotations
 
+import difflib
+import hashlib
+import json
 import logging
+import re
 import time
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import httpx
 
 from ..models import SummaryRecord
-from .base import Sink, render_lines
+from .base import IMPORTANCE_ICON, Sink, labels, task_line
 
 log = logging.getLogger(__name__)
 
 API = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 TEXT_LIMIT = 1900  # Notion allows 2000 chars per rich_text item
+OVERVIEW_ICON = "🧠"
+TASK_MATCH = 0.6   # similarity above which a regenerated task is "the same task"
 
-DB_PROPERTIES = {
-    "Name": {"title": {}},
-    "Key": {"rich_text": {}},
-    "Chat": {"select": {}},
-    "Type": {"select": {}},
+IMPORTANCE_OPTIONS = {"options": [
+    {"name": "high", "color": "red"}, {"name": "medium", "color": "yellow"}, {"name": "low", "color": "gray"}]}
+
+DAYS_PROPS = {
+    "Headline": {"title": {}},
     "Date": {"date": {}},
-    "Headline": {"rich_text": {}},
-    "Importance": {"select": {"options": [
-        {"name": "high", "color": "red"}, {"name": "medium", "color": "yellow"}, {"name": "low", "color": "gray"}]}},
+    "Chat": {"select": {}},
+    "Importance": {"select": IMPORTANCE_OPTIONS},
     "Topics": {"multi_select": {}},
-    "Messages": {"number": {}},
-    "Tasks": {"number": {}},
-    "Decisions": {"number": {}},
+    "Key": {"rich_text": {}},
 }
+WEEKS_PROPS = {
+    "Headline": {"title": {}},
+    "Week": {"date": {}},
+    "Chat": {"select": {}},
+    "Importance": {"select": IMPORTANCE_OPTIONS},
+    "Key": {"rich_text": {}},
+}
+# Columns of the first version (v0.1) that the upgrade removes from the daily database.
+LEGACY_DAY_PROPS = ("Type", "Messages", "Tasks", "Decisions")
 
 
-def _rt(text: str) -> list[dict]:
+def tasks_props(days_db: str) -> dict:
+    return {
+        "Task": {"title": {}},
+        "Done": {"checkbox": {}},
+        "Owner": {"rich_text": {}},
+        "Due": {"date": {}},
+        "Chat": {"select": {}},
+        "Day": {"relation": {"database_id": days_db, "type": "dual_property", "dual_property": {}}},
+        "Key": {"rich_text": {}},
+    }
+
+
+# ------------------------------------------------------------------ helpers
+def _rt(text: str, **annotations) -> list[dict]:
     text = text or ""
-    return [{"type": "text", "text": {"content": text[i:i + TEXT_LIMIT]}}
-            for i in range(0, max(len(text), 1), TEXT_LIMIT)] if text else []
+    items = [{"type": "text", "text": {"content": text[i:i + TEXT_LIMIT]}}
+             for i in range(0, len(text), TEXT_LIMIT)]
+    if annotations:
+        for it in items:
+            it["annotations"] = annotations
+    return items
+
+
+def _mention(page_id: str) -> dict:
+    return {"type": "mention", "mention": {"type": "page", "page": {"id": page_id}}}
+
+
+def _plain(rich: list[dict]) -> str:
+    return "".join(x.get("plain_text") or x.get("text", {}).get("content", "") for x in rich or [])
 
 
 def _option(name: str) -> str:
     return (name or "-").replace(",", " ")[:100]  # select options cannot contain commas
 
 
+def _block(kind: str, text: str = "", rich: list | None = None, **extra) -> dict:
+    return {"object": "block", "type": kind, kind: {"rich_text": rich if rich is not None else _rt(text), **extra}}
+
+
+def _iso_date(s: str) -> str | None:
+    s = (s or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        try:
+            return date.fromisoformat(s).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").lower()).strip()
+
+
 class NotionError(RuntimeError):
     pass
+
+
+@dataclass
+class NotionLayout:
+    parent_page_id: str | None = None
+    days_db: str | None = None
+    tasks_db: str | None = None
+    weeks_db: str | None = None
+
+    @classmethod
+    def load(cls, path: Path) -> "NotionLayout | None":
+        if not path.exists():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return cls(**{k: raw.get(k) for k in cls.__dataclass_fields__})
+
+    def save(self, path: Path) -> None:
+        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
 
 
 class NotionSink(Sink):
     name = "notion"
 
-    def __init__(self, token: str, database_id: str, client: httpx.Client | None = None, sleep=time.sleep):
-        self.database_id = database_id.replace("-", "")
+    def __init__(self, token: str, layout: NotionLayout, client: httpx.Client | None = None, sleep=time.sleep):
+        self.layout = layout
         self.http = client or httpx.Client(timeout=30)
         self._headers = {"Authorization": f"Bearer {token}", "Notion-Version": NOTION_VERSION,
                          "Content-Type": "application/json"}
@@ -81,68 +166,112 @@ class NotionSink(Sink):
             return r.json() if r.content else {}
         raise NotionError("Notion API keeps failing (rate limit / server errors)")
 
-    # ------------------------------------------------------------- setup
-    def create_database(self, parent_page_id: str, title: str = "Telegram daily summaries") -> str:
-        body = {"parent": {"type": "page_id", "page_id": parent_page_id},
-                "title": _rt(title), "properties": DB_PROPERTIES}
-        return self._req("POST", "/databases", body)["id"]
-
-    # ---------------------------------------------------------- mapping
-    def _properties(self, rec: SummaryRecord) -> dict:
-        d = rec.data
-        return {
-            "Name": {"title": _rt(f"{rec.chat_title} — {rec.day}")},
-            "Key": {"rich_text": _rt(rec.key)},
-            "Chat": {"select": {"name": _option(rec.chat_title)}},
-            "Type": {"select": {"name": _option(rec.chat_type)}},
-            "Date": {"date": {"start": rec.day}},
-            "Headline": {"rich_text": _rt(d.get("headline", ""))},
-            "Importance": {"select": {"name": d.get("importance", "low")}},
-            "Topics": {"multi_select": [{"name": _option(t)} for t in d.get("topics", [])[:10]]},
-            "Messages": {"number": rec.msg_count},
-            "Tasks": {"number": len(d.get("action_items", []))},
-            "Decisions": {"number": len(d.get("decisions", []))},
-        }
-
-    def _blocks(self, rec: SummaryRecord) -> list[dict]:
-        blocks = []
-        for style, text in render_lines(rec, self.language):
-            if style == "h":
-                blocks.append({"type": "heading_3", "heading_3": {"rich_text": _rt(text)}})
-            elif style == "p":
-                blocks.append({"type": "paragraph", "paragraph": {"rich_text": _rt(text)}})
-            elif style == "bullet":
-                blocks.append({"type": "bulleted_list_item", "bulleted_list_item": {"rich_text": _rt(text)}})
-            elif style == "todo":
-                blocks.append({"type": "to_do", "to_do": {"rich_text": _rt(text), "checked": False}})
-            elif style == "note":
-                blocks.append({"type": "paragraph", "paragraph": {"rich_text": [
-                    {"type": "text", "text": {"content": text[:TEXT_LIMIT]}, "annotations": {"italic": True, "color": "gray"}}]}})
-        return [{"object": "block", **b} for b in blocks][:100]
-
-    # ----------------------------------------------------------- lookup
-    def find_by_key(self, key: str) -> list[str]:
-        body = {"filter": {"property": "Key", "rich_text": {"equals": key}}, "page_size": 100}
-        res = self._req("POST", f"/databases/{self.database_id}/query", body)
-        return [p["id"] for p in res.get("results", []) if not p.get("archived")]
-
-    def _replace_children(self, page_id: str, blocks: list[dict]) -> None:
-        cursor = None
-        old = []
-        while True:
-            q = f"/blocks/{page_id}/children?page_size=100" + (f"&start_cursor={cursor}" if cursor else "")
-            res = self._req("GET", q)
-            old += [b["id"] for b in res.get("results", [])]
+    def _query(self, db: str, filter: dict | None = None, sorts: list | None = None, limit: int = 1000) -> list[dict]:
+        out, cursor = [], None
+        while len(out) < limit:
+            body = {"page_size": 100, **({"filter": filter} if filter else {}), **({"sorts": sorts} if sorts else {}),
+                    **({"start_cursor": cursor} if cursor else {})}
+            res = self._req("POST", f"/databases/{db}/query", body)
+            out += [p for p in res.get("results", []) if not p.get("archived")]
             if not res.get("has_more"):
                 break
             cursor = res.get("next_cursor")
-        for bid in old:
-            self._req("DELETE", f"/blocks/{bid}")
-        if blocks:
-            self._req("PATCH", f"/blocks/{page_id}/children", {"children": blocks})
+        return out[:limit]
 
-    # ----------------------------------------------------------- upsert
-    def upsert(self, rec: SummaryRecord, external_id: str | None) -> str:
+    def _children(self, block_id: str) -> list[dict]:
+        out, cursor = [], None
+        while True:
+            q = f"/blocks/{block_id}/children?page_size=100" + (f"&start_cursor={cursor}" if cursor else "")
+            res = self._req("GET", q)
+            out += res.get("results", [])
+            if not res.get("has_more"):
+                return out
+            cursor = res.get("next_cursor")
+
+    def _append(self, block_id: str, blocks: list[dict], after: str | None = None) -> list[dict]:
+        created = []
+        for i in range(0, len(blocks), 100):
+            body = {"children": blocks[i:i + 100], **({"after": after} if after else {})}
+            res = self._req("PATCH", f"/blocks/{block_id}/children", body)
+            created += res.get("results", [])
+            if created:
+                after = created[-1]["id"] if after else None
+        return created
+
+    def _archive(self, page_id: str) -> None:
+        self._req("PATCH", f"/pages/{page_id}", {"archived": True})
+
+    # ------------------------------------------------------------- setup
+    def setup(self, parent_page_id: str, layout_path: Path) -> list[str]:
+        """Create what is missing and upgrade v0.1 columns. Safe to run again. Returns what it did."""
+        done: list[str] = []
+        lay = self.layout
+        lay.parent_page_id = lay.parent_page_id or parent_page_id
+        parent = {"type": "page_id", "page_id": lay.parent_page_id}
+        if not lay.days_db:
+            # A fresh page: put the overview first so it stays above the tables.
+            self._append(lay.parent_page_id, [self._overview_block(labels(self.language), [], updated="")])
+            lay.days_db = self._req("POST", "/databases", {
+                "parent": parent, "title": _rt("Daily summaries"), "icon": {"type": "emoji", "emoji": "📅"},
+                "properties": DAYS_PROPS})["id"]
+            done.append("created Daily summaries")
+        else:
+            done += self._upgrade_days_db()
+        if not lay.tasks_db:
+            lay.tasks_db = self._req("POST", "/databases", {
+                "parent": parent, "title": _rt("Tasks"), "icon": {"type": "emoji", "emoji": "✅"},
+                "properties": tasks_props(lay.days_db)})["id"]
+            done.append("created Tasks")
+            done += self._name_back_relation()
+        if not lay.weeks_db:
+            lay.weeks_db = self._req("POST", "/databases", {
+                "parent": parent, "title": _rt("Weekly digests"), "icon": {"type": "emoji", "emoji": "🗓"},
+                "properties": WEEKS_PROPS})["id"]
+            done.append("created Weekly digests")
+        lay.save(layout_path)
+        return done
+
+    def _upgrade_days_db(self) -> list[str]:
+        db = self._req("GET", f"/databases/{self.layout.days_db}")
+        props = db.get("properties", {})
+        changes: dict = {}
+        for name in LEGACY_DAY_PROPS:
+            if name in props and props[name].get("type") != "relation":
+                changes[name] = None
+        if "Headline" in props and props["Headline"].get("type") == "rich_text":
+            changes["Headline"] = None
+        for name, spec in DAYS_PROPS.items():
+            if name not in props and name != "Headline":
+                changes[name] = spec
+        done = []
+        if changes:
+            self._req("PATCH", f"/databases/{self.layout.days_db}", {"properties": changes})
+            done.append(f"daily summaries: removed/added columns {sorted(changes)}")
+        title_name = next((n for n, p in props.items() if p.get("type") == "title"), None)
+        if title_name and title_name != "Headline":
+            self._req("PATCH", f"/databases/{self.layout.days_db}", {
+                "title": _rt("Daily summaries"), "icon": {"type": "emoji", "emoji": "📅"},
+                "properties": {title_name: {"name": "Headline"}}})
+            done.append(f"daily summaries: title column '{title_name}' renamed to 'Headline'")
+        return done
+
+    def _name_back_relation(self) -> list[str]:
+        """The Tasks->Day relation creates a back-link column in Daily summaries; call it 'Tasks'."""
+        db = self._req("GET", f"/databases/{self.layout.days_db}")
+        tasks = self.layout.tasks_db.replace("-", "")
+        for name, p in db.get("properties", {}).items():
+            if p.get("type") == "relation" and p["relation"].get("database_id", "").replace("-", "") == tasks:
+                if name != "Tasks":
+                    self._req("PATCH", f"/databases/{self.layout.days_db}", {"properties": {name: {"name": "Tasks"}}})
+                return ["daily summaries: added Tasks column (links to tasks)"]
+        return []
+
+    # ------------------------------------------------------------ pages
+    def _find_by_key(self, db: str, key: str) -> list[str]:
+        return [p["id"] for p in self._query(db, {"property": "Key", "rich_text": {"equals": key}})]
+
+    def _upsert_page(self, db: str, key: str, props: dict, blocks: list[dict], icon: str,
+                     external_id: str | None) -> str:
         page_id = None
         if external_id:
             try:
@@ -151,30 +280,243 @@ class NotionSink(Sink):
             except NotionError:
                 page_id = None  # deleted or no access: fall back to lookup by Key
         if page_id is None:
-            found = self.find_by_key(rec.key)
+            found = self._find_by_key(db, key)
             if found:
                 page_id = found[0]
                 for extra in found[1:]:  # self-heal duplicates made outside this tool
-                    self._req("PATCH", f"/pages/{extra}", {"archived": True})
-                    log.warning("Archived duplicate Notion page for %s", rec.key)
+                    self._archive(extra)
+                    log.warning("Archived duplicate Notion page for %s", key)
+        icon_obj = {"type": "emoji", "emoji": icon}
         if page_id is None:
-            body = {"parent": {"database_id": self.database_id},
-                    "properties": self._properties(rec), "children": self._blocks(rec)}
+            body = {"parent": {"database_id": db}, "icon": icon_obj, "properties": props, "children": blocks[:100]}
             return self._req("POST", "/pages", body)["id"]
-        self._req("PATCH", f"/pages/{page_id}", {"properties": self._properties(rec)})
-        self._replace_children(page_id, self._blocks(rec))
+        self._req("PATCH", f"/pages/{page_id}", {"properties": props, "icon": icon_obj})
+        for b in self._children(page_id):
+            self._req("DELETE", f"/blocks/{b['id']}")
+        self._append(page_id, blocks)
         return page_id
 
+    def upsert(self, rec: SummaryRecord, external_id: str | None) -> str:
+        icon = IMPORTANCE_ICON.get(rec.data.get("importance", "low"), "⚪")
+        if rec.kind == "week":
+            if not self.layout.weeks_db:
+                return "skipped:no-weeks-db"
+            return self._upsert_page(self.layout.weeks_db, rec.key, self._week_props(rec),
+                                     self._week_blocks(rec), icon, external_id)
+        page_id = self._upsert_page(self.layout.days_db, rec.key, self._day_props(rec),
+                                    self._day_blocks(rec), icon, external_id)
+        if self.layout.tasks_db:
+            self._sync_tasks(rec, page_id)
+        return page_id
+
+    # --------------------------------------------------------- day pages
+    def _day_props(self, rec: SummaryRecord) -> dict:
+        d = rec.data
+        return {
+            "Headline": {"title": _rt(d.get("headline") or f"{rec.chat_title} — {rec.day}")},
+            "Date": {"date": {"start": rec.day}},
+            "Chat": {"select": {"name": _option(rec.chat_title)}},
+            "Importance": {"select": {"name": d.get("importance", "low")}},
+            "Topics": {"multi_select": [{"name": _option(t)} for t in d.get("topics", [])[:10]]},
+            "Key": {"rich_text": _rt(rec.key)},
+        }
+
+    def _section(self, title: str, items: list[str], kind: str = "bulleted_list_item") -> list[dict]:
+        if not items:
+            return []
+        return [_block("heading_3", title)] + [_block(kind, x) for x in items]
+
+    def _details(self, L: dict, lines: list[str]) -> dict:
+        return _block("toggle", L["details"], children=[
+            _block("paragraph", rich=_rt(x, italic=True, color="gray")) for x in lines if x])
+
+    def _day_blocks(self, rec: SummaryRecord) -> list[dict]:
+        L, d = labels(self.language), rec.data
+        icon = IMPORTANCE_ICON.get(d.get("importance", "low"), "⚪")
+        blocks = [
+            _block("callout", rich=_rt(d.get("headline", ""), bold=True), icon={"type": "emoji", "emoji": icon},
+                   color="gray_background"),
+            _block("paragraph", rich=_rt(f"{rec.chat_title} · {rec.day}", color="gray")),
+            _block("heading_3", L["summary"]),
+            _block("paragraph", d.get("summary", "")),
+        ]
+        blocks += self._section(L["decisions"], d.get("decisions", []))
+        tasks = [task_line(t, L) for t in d.get("action_items", [])]
+        blocks += self._section(L["tasks"], tasks)
+        if tasks and self.layout.tasks_db:
+            blocks.append(_block("paragraph", rich=_rt(L["tracked"], italic=True, color="gray")))
+        blocks += self._section(L["questions"], d.get("open_questions", []))
+        blocks += self._section(L["facts"], d.get("facts_and_links", []))
+        blocks.append(self._details(L, [
+            L["note"].format(n=rec.msg_count, noise=rec.noise_count, model=rec.model),
+            f"{L['topics']}: {', '.join(d.get('topics', []))}" if d.get("topics") else "",
+            f"Key: {rec.key}",
+        ]))
+        return blocks
+
+    # ------------------------------------------------------------- tasks
+    def _task_props(self, rec: SummaryRecord, t: dict, day_page: str, new: bool) -> dict:
+        title = t.get("task", "")
+        due = _iso_date(t.get("due_date", ""))
+        if not due and t.get("due"):
+            title += f" ({t['due']})"
+        props = {
+            "Task": {"title": _rt(title)},
+            "Owner": {"rich_text": _rt(t.get("owner", ""))},
+            "Due": {"date": {"start": due} if due else None},
+            "Chat": {"select": {"name": _option(rec.chat_title)}},
+            "Day": {"relation": [{"id": day_page}]},
+            "Key": {"rich_text": _rt(rec.key)},
+        }
+        if new:
+            props["Done"] = {"checkbox": False}  # never overwrite the user's checkbox on update
+        return props
+
+    def _sync_tasks(self, rec: SummaryRecord, day_page: str) -> None:
+        existing = [{"id": p["id"], "title": _norm(_plain(p["properties"].get("Task", {}).get("title", []))),
+                     "done": p["properties"].get("Done", {}).get("checkbox", False)}
+                    for p in self._query(self.layout.tasks_db, {"property": "Key", "rich_text": {"equals": rec.key}})]
+        unmatched = list(existing)
+        for t in rec.data.get("action_items", []):
+            text = _norm(t.get("task", ""))
+            best, score = None, 0.0
+            for e in unmatched:
+                s = difflib.SequenceMatcher(None, text, e["title"]).ratio()
+                if s > score:
+                    best, score = e, s
+            if best and score >= TASK_MATCH:
+                unmatched.remove(best)
+                self._req("PATCH", f"/pages/{best['id']}", {"properties": self._task_props(rec, t, day_page, False)})
+            else:
+                self._req("POST", "/pages", {"parent": {"database_id": self.layout.tasks_db},
+                                             "properties": self._task_props(rec, t, day_page, True)})
+        for e in unmatched:
+            if not e["done"]:  # a task that disappeared from the summary; done ones stay as history
+                self._archive(e["id"])
+
+    # ------------------------------------------------------------- weeks
+    def _week_props(self, rec: SummaryRecord) -> dict:
+        d = rec.data
+        end = (date.fromisoformat(rec.day) + timedelta(days=6)).isoformat()
+        return {
+            "Headline": {"title": _rt(d.get("headline") or f"{rec.chat_title} — week of {rec.day}")},
+            "Week": {"date": {"start": rec.day, "end": end}},
+            "Chat": {"select": {"name": _option(rec.chat_title)}},
+            "Importance": {"select": {"name": d.get("importance", "low")}},
+            "Key": {"rich_text": _rt(rec.key)},
+        }
+
+    def _week_blocks(self, rec: SummaryRecord) -> list[dict]:
+        L, d = labels(self.language), rec.data
+        icon = IMPORTANCE_ICON.get(d.get("importance", "low"), "⚪")
+        end = (date.fromisoformat(rec.day) + timedelta(days=6)).isoformat()
+        blocks = [
+            _block("callout", rich=_rt(d.get("headline", ""), bold=True), icon={"type": "emoji", "emoji": icon},
+                   color="gray_background"),
+            _block("paragraph", rich=_rt(f"{rec.chat_title} · {rec.day} – {end}", color="gray")),
+            _block("heading_3", L["summary"]),
+            _block("paragraph", d.get("summary", "")),
+        ]
+        blocks += self._section(L["key_decisions"], d.get("key_decisions", []))
+        blocks += self._section(L["progress"], d.get("progress", []))
+        blocks += self._section(L["still_open"], d.get("still_open", []))
+        blocks.append(self._details(L, [
+            L["week_note"].format(n=rec.msg_count, model=rec.model),
+            f"{L['topics']}: {', '.join(d.get('topics', []))}" if d.get("topics") else "",
+            f"Key: {rec.key}",
+        ]))
+        return blocks
+
+    # ---------------------------------------------------------- overview
+    def _overview_block(self, L: dict, children: list[dict], updated: str) -> dict:
+        title = f"{L['overview']}" + (f" · {L['updated']} {updated}" if updated else "")
+        kids = children or [_block("paragraph", rich=_rt(L["nothing"], italic=True, color="gray"))]
+        kids = kids + [_block("paragraph", rich=_rt(L["regenerated"], italic=True, color="gray"))]
+        return _block("callout", rich=_rt(title, bold=True), icon={"type": "emoji", "emoji": OVERVIEW_ICON},
+                      color="blue_background", children=kids)
+
+    def _overview_children(self, store, today: str) -> list[dict]:
+        L = labels(self.language)
+        since = (date.fromisoformat(today) - timedelta(days=6)).isoformat()
+        recent = [r for r in store.summaries(date_from=since, limit=50) if not r.data.get("noise_only")]
+        kids: list[dict] = [_block("heading_3", L["whats_new"])]
+        items = []
+        for r in sorted(recent, key=lambda r: (r.day, {"high": 2, "medium": 1}.get(r.data.get("importance"), 0)),
+                        reverse=True)[:15]:
+            pid = store.external_id(self.name, r.chat_id, r.day)
+            icon = IMPORTANCE_ICON.get(r.data.get("importance", "low"), "⚪")
+            rich = [{"type": "text", "text": {"content": f"{icon} {r.day} · {r.chat_title} — "}}]
+            rich += [_mention(pid)] if pid and not pid.startswith("skipped") else _rt(r.data.get("headline", ""))
+            items.append(_block("bulleted_list_item", rich=rich))
+        kids += items or [_block("paragraph", rich=_rt(L["nothing"], italic=True, color="gray"))]
+
+        kids.append(_block("heading_3", L["open_tasks"]))
+        tasks = []
+        if self.layout.tasks_db:
+            open_tasks = self._query(self.layout.tasks_db, {"property": "Done", "checkbox": {"equals": False}},
+                                     [{"property": "Due", "direction": "ascending"}], limit=20)
+            for p in open_tasks:
+                pr = p["properties"]
+                owner = _plain(pr.get("Owner", {}).get("rich_text", []))
+                due = (pr.get("Due", {}).get("date") or {}).get("start")
+                chat = (pr.get("Chat", {}).get("select") or {}).get("name", "")
+                tail = " · ".join(x for x in (owner, due and f"{L['due']} {due}", chat) if x)
+                tasks.append(_block("to_do", rich=[_mention(p["id"])] + _rt(f"  {tail}" if tail else ""),
+                                    checked=False))
+        kids += tasks or [_block("paragraph", rich=_rt(L["nothing"], italic=True, color="gray"))]
+
+        kids.append(_block("heading_3", L["recent_decisions"]))
+        decisions = [_block("bulleted_list_item", f"{x} — {r.chat_title}, {r.day}")
+                     for r in sorted(recent, key=lambda r: r.day, reverse=True) for x in r.data.get("decisions", [])]
+        kids += decisions[:15] or [_block("paragraph", rich=_rt(L["nothing"], italic=True, color="gray"))]
+
+        if self.layout.weeks_db:
+            kids.append(_block("heading_3", L["weekly"]))
+            weeks = []
+            for w in store.weekly(limit=5):
+                pid = store.external_id(self.name, w.chat_id, w.delivery_day)
+                if pid and not pid.startswith("skipped"):
+                    weeks.append(_block("bulleted_list_item", rich=[
+                        {"type": "text", "text": {"content": f"{w.day} · {w.chat_title} — "}}, _mention(pid)]))
+            kids += weeks or [_block("paragraph", rich=_rt(L["nothing"], italic=True, color="gray"))]
+        return kids
+
+    def finalize(self, store, today: str) -> bool:
+        """Rebuild the Overview callout on the parent page, only when its content changed.
+
+        The callout is found by its icon + title, so no local id is needed; the new one is
+        inserted right after the old one (keeping the position the user dragged it to),
+        then the old one is deleted."""
+        if not self.layout.parent_page_id:
+            return False
+        L = labels(self.language)
+        kids = self._overview_children(store, today)
+        digest = hashlib.sha256(json.dumps(kids, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+        page = self._children(self.layout.parent_page_id)
+        old = [b for b in page
+               if b.get("type") == "callout" and (b["callout"].get("icon") or {}).get("emoji") == OVERVIEW_ICON
+               and _plain(b["callout"].get("rich_text", [])).startswith(L["overview"])]
+        if old and store.meta_get("notion_overview_hash") == digest:
+            return False
+        updated = datetime.now().strftime("%Y-%m-%d %H:%M")
+        block = self._overview_block(L, kids, updated)
+        # The API can only insert *after* a block: keep the old position, else go right after the
+        # page's first text block (above the databases), else at the end.
+        anchor = old[0]["id"] if old else next(
+            (b["id"] for b in page[:1] if b.get("type") not in ("child_database", "child_page")), None)
+        self._append(self.layout.parent_page_id, [block], after=anchor)
+        for b in old:
+            self._req("DELETE", f"/blocks/{b['id']}")
+        store.meta_set("notion_overview_hash", digest)
+        return True
+
+    # ------------------------------------------------------------ verify
     def count_by_key(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        cursor = None
-        while True:
-            body = {"page_size": 100, **({"start_cursor": cursor} if cursor else {})}
-            res = self._req("POST", f"/databases/{self.database_id}/query", body)
-            for p in res.get("results", []):
-                rt = p["properties"].get("Key", {}).get("rich_text", [])
-                key = "".join(x.get("plain_text", x.get("text", {}).get("content", "")) for x in rt)
+        for db in (self.layout.days_db, self.layout.weeks_db):
+            if not db:
+                continue
+            for p in self._query(db):
+                key = _plain(p["properties"].get("Key", {}).get("rich_text", []))
                 counts[key] = counts.get(key, 0) + 1
-            if not res.get("has_more"):
-                return counts
-            cursor = res.get("next_cursor")
+        return counts

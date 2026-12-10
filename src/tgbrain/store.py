@@ -19,7 +19,7 @@ import json
 import sqlite3
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -55,7 +55,18 @@ CREATE TABLE IF NOT EXISTS runs(
     started_at TEXT, finished_at TEXT, report_json TEXT);
 CREATE TABLE IF NOT EXISTS locks(
     name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS weekly(
+    chat_id INTEGER NOT NULL, week TEXT NOT NULL, input_hash TEXT NOT NULL,
+    model TEXT, data_json TEXT NOT NULL, days INTEGER, updated_at TEXT,
+    PRIMARY KEY(chat_id, week));
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
+
+
+def week_start(day: str) -> str:
+    """Monday of the ISO week that contains `day` (YYYY-MM-DD)."""
+    d = datetime.fromisoformat(day).date()
+    return (d - timedelta(days=d.weekday())).isoformat()
 
 
 def utcnow_iso() -> str:
@@ -244,13 +255,74 @@ class Store:
             "WHERE d.input_hash IS NULL OR d.input_hash<>s.input_hash ORDER BY s.day, s.chat_id", (sink,)).fetchall()
         return [(self._record(r), r["ext"]) for r in rows]
 
+    def pending_week_deliveries(self, sink: str) -> list[tuple[SummaryRecord, str | None]]:
+        rows = self.db.execute(
+            "SELECT w.*, d.external_id AS ext FROM weekly w LEFT JOIN deliveries d "
+            "ON d.sink=? AND d.chat_id=w.chat_id AND d.day='week:'||w.week "
+            "WHERE d.input_hash IS NULL OR d.input_hash<>w.input_hash ORDER BY w.week, w.chat_id", (sink,)).fetchall()
+        return [(self._week_record(r), r["ext"]) for r in rows]
+
     def save_delivery(self, sink: str, rec: SummaryRecord, external_id: str) -> None:
         with self.tx() as db:
             db.execute(
                 "INSERT INTO deliveries(sink,chat_id,day,input_hash,external_id,delivered_at) VALUES(?,?,?,?,?,?) "
                 "ON CONFLICT(sink,chat_id,day) DO UPDATE SET input_hash=excluded.input_hash, "
                 "external_id=excluded.external_id, delivered_at=excluded.delivered_at",
-                (sink, rec.chat_id, rec.day, rec.input_hash, external_id, utcnow_iso()))
+                (sink, rec.chat_id, rec.delivery_day, rec.input_hash, external_id, utcnow_iso()))
+
+    def external_id(self, sink: str, chat_id: int, delivery_day: str) -> str | None:
+        r = self.db.execute("SELECT external_id FROM deliveries WHERE sink=? AND chat_id=? AND day=?",
+                            (sink, chat_id, delivery_day)).fetchone()
+        return r[0] if r else None
+
+    def reset_deliveries(self, sink: str | None = None) -> int:
+        """Forget what sinks received: the next sync re-pushes everything (no LLM calls)."""
+        cur = self.db.execute("DELETE FROM deliveries" + (" WHERE sink=?" if sink else ""), (sink,) if sink else ())
+        return cur.rowcount
+
+    # --------------------------------------------------------------- weekly
+    def week_inputs(self) -> dict[tuple[int, str], list[str]]:
+        """(chat_id, monday) -> input hashes of that week's daily summaries."""
+        out: dict[tuple[int, str], list[str]] = {}
+        for r in self.db.execute("SELECT chat_id, day, input_hash FROM summaries ORDER BY day"):
+            out.setdefault((r[0], week_start(r[1])), []).append(r[2])
+        return out
+
+    def get_weekly_hash(self, chat_id: int, week: str) -> str | None:
+        r = self.db.execute("SELECT input_hash FROM weekly WHERE chat_id=? AND week=?", (chat_id, week)).fetchone()
+        return r[0] if r else None
+
+    def save_weekly(self, rec: SummaryRecord) -> None:
+        with self.tx() as db:
+            db.execute(
+                "INSERT INTO weekly(chat_id,week,input_hash,model,data_json,days,updated_at) VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(chat_id,week) DO UPDATE SET input_hash=excluded.input_hash, model=excluded.model, "
+                "data_json=excluded.data_json, days=excluded.days, updated_at=excluded.updated_at",
+                (rec.chat_id, rec.day, rec.input_hash, rec.model, json.dumps(rec.data, ensure_ascii=False),
+                 rec.msg_count, utcnow_iso()))
+
+    def _week_record(self, r) -> SummaryRecord:
+        chat = self.get_chat(r["chat_id"]) or ChatInfo(r["chat_id"], str(r["chat_id"]), "unknown")
+        return SummaryRecord(
+            chat_id=r["chat_id"], chat_title=chat.title, chat_type=chat.type, day=r["week"],
+            data=json.loads(r["data_json"]), msg_count=r["days"], noise_count=0, model=r["model"],
+            input_hash=r["input_hash"], updated_at=r["updated_at"], kind="week")
+
+    def weekly(self, chat_id: int | None = None, limit: int = 20) -> list[SummaryRecord]:
+        q, args = "SELECT * FROM weekly", []
+        if chat_id is not None:
+            q += " WHERE chat_id=?"; args.append(chat_id)
+        q += " ORDER BY week DESC, chat_id LIMIT ?"; args.append(limit)
+        return [self._week_record(r) for r in self.db.execute(q, args)]
+
+    # ----------------------------------------------------------------- meta
+    def meta_get(self, key: str) -> str | None:
+        r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def meta_set(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, value))
 
     # ----------------------------------------------------------------- runs
     def start_run(self, trigger: str) -> tuple[int, str]:
@@ -305,6 +377,7 @@ class Store:
             "messages": one("SELECT COUNT(*) FROM messages"),
             "noise_messages": one("SELECT COUNT(*) FROM messages WHERE is_noise=1"),
             "summaries": one("SELECT COUNT(*) FROM summaries"),
+            "weekly_summaries": one("SELECT COUNT(*) FROM weekly"),
             "pending_days": one("SELECT COUNT(*) FROM dirty_days"),
             "deliveries": one("SELECT COUNT(*) FROM deliveries"),
         }
