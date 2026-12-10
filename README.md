@@ -7,6 +7,9 @@ workspace (and/or Markdown files): daily summaries, a task list with checkboxes,
 and an always-current overview. An agent (Claude Desktop, Claude Code, Cursor, …) gets tools
 to browse chats, send messages, trigger a sync and search the summaries.
 
+**Demo video (2:50):** https://youtu.be/5Qa8hkoLP3A · the full log of a real run with a rerun
+and a duplicate check: [`demo/demo-run.log`](demo/demo-run.log).
+
 - [Features](#features)
 - [Setup, step by step](#setup-step-by-step)
 - [Data flow](#data-flow)
@@ -350,6 +353,9 @@ scripts/demo.ps1 end-to-end demo run
   messages between days.
 
 ## Demo
+
+**Video (2:50):** https://youtu.be/5Qa8hkoLP3A: connect Claude Desktop, sync real chats, a rerun
+with nothing new, an edited message caught, asking the agent and sending a message, then the result in Notion.
 
 An end-to-end run on real chats (after steps 1–7):
 
