@@ -341,9 +341,6 @@ scripts/demo.ps1 end-to-end demo run
 - **Search** (`search_summaries`) is a plain substring match over the summary text (not the JSON
   keys), case-insensitive in any alphabet. No semantics or stemming; the next step would be an
   SQLite FTS5 index over the summary fields.
-- **Direct messages** are supported (`type: dm`, `chats.include` accepts usernames) and covered by
-  tests, but the demo uses two test groups only: a real DM would put a private conversation into a
-  public log.
 - **Notion:** before creating a page the server looks it up by `Key`. If two processes bypassed
   the lock at the same instant, Notion could theoretically not return a just-created page yet; such
   a duplicate is healed by archiving on the next delivery.
@@ -381,9 +378,13 @@ counters, never message text.
 | 11. A message edited in Telegram | caught as 1 edited message; only that day and its week redone (2 LLM calls), same Notion pages and tasks updated |
 | 12. Rerun | 0 / 0 / 0 for both groups |
 | 13. `verify` | 3 days + 2 weeks → 5 Notion pages, 5 Markdown files, 0 duplicates |
+| 14. A direct message chat (a test DM) added to `chats.include` | `chats --synced` lists the DM and both groups |
+| 15. DM, first sync | 8 new messages; 1 day summary + 1 weekly digest (2 LLM calls); the groups untouched |
+| 16. Rerun | 0 / 0 / 0 for the DM and both groups |
+| 17. `verify` | 4 days + 3 weeks → 7 Notion pages, 7 Markdown files, 0 duplicates |
 
-Steps 10 and 11 are shown as recorded in the run history (`runs` table), because they were run by
-hand while testing; steps 9, 12 and 13 were executed for the log. Between steps 8 and 9 the first
+Steps 10, 11 and 15 are shown as recorded in the run history (`runs` table), because they were run
+by hand while testing; steps 9, 12, 13, 14, 16 and 17 were executed for the log. Between steps 8 and 9 the first
 group was renamed in Telegram (a typo fix): its pages were re-delivered with the new title, with no
 LLM calls and no new pages.
 

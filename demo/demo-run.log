@@ -496,3 +496,166 @@ RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written
   },
   "verdict": "OK: no duplicates"
 }
+
+===== 14. A direct message chat (DM) added to config.yaml (chats.include)  [2026-12-10 17:19:53] =====
+synced  type              chat_id  title
+yes     dm              366475482  Danil
+yes     group         -5570730715  Second brain group - TEST 2
+yes     group         -5414132607  Second brain group - TEST
+
+3 of 21 chats selected for sync (chats.include in config.yaml)
+===== 15. First sync of the DM (as recorded in the run history)  [2026-12-10 17:19:56] =====
+--- 15. DM, first sync: 8 new messages, 1 day + 1 weekly digest
+{
+  "run_id": 42,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T15:16:49+00:00",
+  "finished_at": "",
+  "totals": {
+    "fetched": 8,
+    "inserted": 8,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "366475482": {
+      "title": "Danil",
+      "fetched": 8,
+      "inserted": 8,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 1
+    },
+    "-5570730715": {
+      "title": "Second brain group - TEST 2",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    },
+    "-5414132607": {
+      "title": "Second brain group - TEST",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    }
+  },
+  "summaries": {
+    "summarized": 1,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 2,
+    "deferred_open_day": 0,
+    "weekly": 1
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 2,
+      "failed": 0,
+      "overview": "updated"
+    },
+    "markdown": {
+      "created_or_updated": 2,
+      "failed": 0,
+      "overview": "unchanged"
+    }
+  },
+  "errors": []
+}
+===== 16. Rerun right away: nothing new in the DM or the groups  [2026-12-10 17:19:56] =====
+{
+  "run_id": 43,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T15:19:59+00:00",
+  "finished_at": "2026-12-10T15:20:01+00:00",
+  "totals": {
+    "fetched": 0,
+    "inserted": 0,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "366475482": {
+      "title": "Danil",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    },
+    "-5570730715": {
+      "title": "Second brain group - TEST 2",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    },
+    "-5414132607": {
+      "title": "Second brain group - TEST",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    }
+  },
+  "summaries": {
+    "summarized": 0,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 0,
+    "deferred_open_day": 0,
+    "weekly": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 0,
+      "failed": 0,
+      "overview": "unchanged"
+    },
+    "markdown": {
+      "created_or_updated": 0,
+      "failed": 0,
+      "overview": "unchanged"
+    }
+  },
+  "errors": []
+}
+===== 17. Duplicate check across the two groups and the DM (SQLite, Notion, Markdown)  [2026-12-10 17:20:01] =====
+{
+  "local": {
+    "duplicate_messages": 0,
+    "duplicate_summaries": 0,
+    "duplicate_deliveries": 0,
+    "messages_above_cursor": 0
+  },
+  "counts": {
+    "messages": 51,
+    "noise_messages": 9,
+    "summaries": 4,
+    "weekly_summaries": 3,
+    "pending_days": 0,
+    "deliveries": 14
+  },
+  "sinks": {
+    "notion": {
+      "objects": 7,
+      "keys": 7,
+      "duplicate_keys": {}
+    },
+    "markdown": {
+      "objects": 7,
+      "keys": 7,
+      "duplicate_keys": {}
+    }
+  },
+  "verdict": "OK: no duplicates"
+}
