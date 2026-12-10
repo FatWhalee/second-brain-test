@@ -110,7 +110,7 @@ class MemorySink(Sink):
             else:
                 self.creates += 1
                 external_id = f"obj{len(self.objects) + 1}"
-        self.objects[external_id] = {"key": rec.key, "data": rec.data, "hash": rec.input_hash}
+        self.objects[external_id] = {"key": rec.key, "data": rec.data, "hash": rec.input_hash, "chat": rec.chat_title}
         return external_id
 
     def count_by_key(self):

@@ -387,7 +387,8 @@ class NotionSink(Sink):
         dates = (pr.get("Dates", {}) or {}).get("date") or {}
         start = min(filter(None, [dates.get("start"), rec.day]))
         end = max(filter(None, [dates.get("end") or dates.get("start"), rec.day]))
-        props = {"Dates": {"date": {"start": start, "end": end if end != start else None}}}
+        props = {"Dates": {"date": {"start": start, "end": end if end != start else None}},
+                 "Project name": {"title": _rt(rec.chat_title)}}  # follows a renamed chat
         if rec.day >= end:
             props["Summary"] = {"rich_text": _rt(f"{rec.day}: {rec.data.get('headline', '')}")}
         found = self._req("PATCH", f"/pages/{found['id']}", {"properties": props})

@@ -130,6 +130,20 @@ class SyncCoreTests(unittest.IsolatedAsyncioTestCase):
         days = {d for (d,) in self.env.engine.store.db.execute("SELECT DISTINCT day FROM messages WHERE chat_id=-100")}
         self.assertEqual(days, {"2026-12-08", "2026-12-09"})
 
+    async def test_renamed_chat_is_redelivered_without_llm_or_duplicates(self):
+        await self.env.engine.run()
+        calls, creates = len(self.env.claude.requests), self.env.sink.creates
+        import dataclasses
+        self.src.chats = [dataclasses.replace(c, title="Team Backend (renamed)") if c.chat_id == -100 else c
+                          for c in self.src.chats]
+        engine = self.env.new_engine()  # a new run reads the chat list again
+        r = await engine.run()
+        self.assertEqual(len(self.env.claude.requests), calls)          # no new LLM calls
+        self.assertEqual(self.env.sink.creates, creates)                # same objects, updated
+        self.assertEqual(sum(d["created_or_updated"] for d in r.deliveries.values()), 1)
+        titles = {o["chat"] for o in self.env.sink.objects.values() if o["key"].startswith("-100:")}
+        self.assertEqual(titles, {"Team Backend (renamed)"})
+
     async def test_cursor_never_moves_backwards(self):
         await self.env.engine.run()
         st = self.env.engine.store

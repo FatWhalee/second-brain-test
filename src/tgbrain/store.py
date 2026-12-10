@@ -110,15 +110,22 @@ class Store:
         return self._mark_seq
 
     # ---------------------------------------------------------------- chats
-    def upsert_chats(self, chats: list[ChatInfo]) -> None:
+    def upsert_chats(self, chats: list[ChatInfo]) -> list[int]:
+        """Save chat info. A renamed chat gets its summaries re-delivered (same pages/files, new
+        title, no LLM calls): its deliveries are marked stale but keep their external ids."""
         now = utcnow_iso()
+        old = {r[0]: r[1] for r in self.db.execute("SELECT chat_id, title FROM chats")}
+        renamed = [c.chat_id for c in chats if c.chat_id in old and old[c.chat_id] != c.title]
         with self.tx() as db:
+            for chat_id in renamed:
+                db.execute("UPDATE deliveries SET input_hash='' WHERE chat_id=?", (chat_id,))
             db.executemany(
                 "INSERT INTO chats(chat_id,title,type,username,updated_at) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, type=excluded.type, "
                 "username=excluded.username, updated_at=excluded.updated_at",
                 [(c.chat_id, c.title, c.type, c.username, now) for c in chats],
             )
+        return renamed
 
     def get_chat(self, chat_id: int) -> ChatInfo | None:
         r = self.db.execute("SELECT * FROM chats WHERE chat_id=?", (chat_id,)).fetchone()
