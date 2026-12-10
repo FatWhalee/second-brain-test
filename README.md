@@ -20,6 +20,7 @@ and a duplicate check: [`demo/demo-run.log`](demo/demo-run.log).
 - [Customization](#customization)
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
 - [Limitations](#limitations)
+- [Possible improvements](#possible-improvements)
 - [Demo](#demo)
 - [Tests](#tests)
 
@@ -351,6 +352,20 @@ scripts/demo.ps1 end-to-end demo run
   with `Retry-After`.
 - **Day boundaries** come from `sync.timezone`; changing the timezone later does not move old
   messages between days.
+
+## Possible improvements
+
+Not needed for the task, but the next things I would build:
+
+- **CI:** run the test suite on GitHub Actions for every push, with a status badge here.
+- **Background sync out of the box:** the CLI already works with cron and Windows Task Scheduler;
+  a one-command installer for a scheduled task (or a systemd timer) would keep summaries fresh
+  when no agent is open.
+- **Better search:** an SQLite FTS5 index first, then semantic search (embeddings), so that
+  "ads budget" also finds "marketing spend" and a Ukrainian query finds an English summary.
+- **Media:** transcribe voice messages and describe images, so they count in summaries like text.
+- **Deletions:** notice messages deleted in Telegram and redo that day's summary.
+- **Packaging:** a Docker image, so the server runs with one command and no local Python.
 
 ## Demo
 
