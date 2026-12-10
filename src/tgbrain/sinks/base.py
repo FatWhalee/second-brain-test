@@ -50,7 +50,7 @@ LABELS = {
                 "note": "{n} messages, {noise} filtered as noise · model {model}"},
     "ukrainian": {"summary": "Підсумок", "decisions": "Рішення", "tasks": "Задачі", "questions": "Відкриті питання",
                   "facts": "Факти та посилання", "owner": "відповідальний", "due": "термін",
-                  "note": "{n} повідомлень, {noise} відсіяно як шум · модель {model}"},
+                  "note": "повідомлень: {n}, відсіяно як шум: {noise} · модель {model}"},
 }
 
 

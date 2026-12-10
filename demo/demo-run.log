@@ -222,3 +222,130 @@ RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written
 }
 
 Saved to E:\Projects\tg-second-brain\demo\demo-run.log
+
+===== 6. Next day: new messages arrived in the group, sync again  [2026-12-10 12:12:10] =====
+2026-12-10 12:12:12,952 INFO tgbrain.sync: run 4 started (cli)
+2026-12-10 12:12:16,608 INFO httpx2: HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 200 OK"
+2026-12-10 12:12:17,758 INFO tgbrain.sync: run 4 ok: {'fetched': 6, 'inserted': 6, 'updated': 0, 'duplicates': 0} | summaries {'summarized': 1, 'unchanged': 0, 'noise_only': 0, 'failed': 0, 'llm_calls': 1, 'deferred_open_day': 0} | deliveries {'notion': {'created_or_updated': 1, 'failed': 0}, 'markdown': {'created_or_updated': 1, 'failed': 0}}
+
+RESULT: ok | fetched 6, new 6, edited 0, already stored 0 | summaries: 1 written, 0 unchanged, 1 LLM calls | deliveries: notion 1, markdown 1
+{
+  "run_id": 4,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T10:12:12+00:00",
+  "finished_at": "2026-12-10T10:12:17+00:00",
+  "totals": {
+    "fetched": 6,
+    "inserted": 6,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "-5414132607": {
+      "title": "Second braib group - TEST",
+      "fetched": 6,
+      "inserted": 6,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 1
+    }
+  },
+  "summaries": {
+    "summarized": 1,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 1,
+    "deferred_open_day": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 1,
+      "failed": 0
+    },
+    "markdown": {
+      "created_or_updated": 1,
+      "failed": 0
+    }
+  },
+  "errors": []
+}
+
+===== 7. Rerun after that: nothing new again  [2026-12-10 12:12:18] =====
+2026-12-10 12:12:20,658 INFO tgbrain.sync: run 5 started (cli)
+2026-12-10 12:12:21,187 INFO tgbrain.sync: run 5 ok: {'fetched': 0, 'inserted': 0, 'updated': 0, 'duplicates': 0} | summaries {'summarized': 0, 'unchanged': 0, 'noise_only': 0, 'failed': 0, 'llm_calls': 0, 'deferred_open_day': 0} | deliveries {'notion': {'created_or_updated': 0, 'failed': 0}, 'markdown': {'created_or_updated': 0, 'failed': 0}}
+
+RESULT: ok | fetched 0, new 0, edited 0, already stored 0 | summaries: 0 written, 0 unchanged, 0 LLM calls | deliveries: notion 0, markdown 0
+{
+  "run_id": 5,
+  "trigger": "cli",
+  "status": "ok",
+  "started_at": "2026-12-10T10:12:20+00:00",
+  "finished_at": "2026-12-10T10:12:21+00:00",
+  "totals": {
+    "fetched": 0,
+    "inserted": 0,
+    "updated": 0,
+    "duplicates": 0
+  },
+  "chats": {
+    "-5414132607": {
+      "title": "Second braib group - TEST",
+      "fetched": 0,
+      "inserted": 0,
+      "updated": 0,
+      "duplicates": 0,
+      "batches": 0
+    }
+  },
+  "summaries": {
+    "summarized": 0,
+    "unchanged": 0,
+    "noise_only": 0,
+    "failed": 0,
+    "llm_calls": 0,
+    "deferred_open_day": 0
+  },
+  "deliveries": {
+    "notion": {
+      "created_or_updated": 0,
+      "failed": 0
+    },
+    "markdown": {
+      "created_or_updated": 0,
+      "failed": 0
+    }
+  },
+  "errors": []
+}
+
+===== 8. Duplicate check again  [2026-12-10 12:12:21] =====
+{
+  "local": {
+    "duplicate_messages": 0,
+    "duplicate_summaries": 0,
+    "duplicate_deliveries": 0,
+    "messages_above_cursor": 0
+  },
+  "counts": {
+    "messages": 14,
+    "noise_messages": 4,
+    "summaries": 2,
+    "pending_days": 0,
+    "deliveries": 4
+  },
+  "sinks": {
+    "notion": {
+      "objects": 2,
+      "keys": 2,
+      "duplicate_keys": {}
+    },
+    "markdown": {
+      "objects": 2,
+      "keys": 2,
+      "duplicate_keys": {}
+    }
+  },
+  "verdict": "OK: no duplicates"
+}
