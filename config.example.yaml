@@ -33,7 +33,7 @@ scheduler:
 llm:
   model: claude-haiku-5-5      # e.g. claude-opus-5-5 for top quality
   effort: low                  # low | medium | high
-  language: Ukrainian          # language of the summaries
+  language: English            # language of the summaries (headings: LABELS in sinks/base.py)
   prompt_file: prompts/daily_summary.md
   max_input_chars: 60000       # longer days are summarized in parts, then merged
   redact: true                 # mask phones, cards, e-mails, tokens before sending to the LLM

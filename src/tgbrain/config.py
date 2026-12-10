@@ -39,7 +39,7 @@ class SchedulerCfg:
 class LLMCfg:
     model: str = "claude-haiku-5-5"
     effort: str = "low"
-    language: str = "Ukrainian"
+    language: str = "English"
     prompt_file: str = "prompts/daily_summary.md"
     max_input_chars: int = 60000
     redact: bool = True

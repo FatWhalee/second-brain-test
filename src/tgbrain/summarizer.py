@@ -74,7 +74,7 @@ class Summarizer:
         h = hashlib.sha256()
         h.update(self.cfg.llm.model.encode())
         h.update(self.prompt_template.encode())
-        h.update(str(self.cfg.llm.redact).encode())
+        h.update(f"{self.cfg.llm.redact}|{self.cfg.llm.language}".encode())
         for m in msgs:
             h.update(f"\x1e{m.msg_id}\x1f{m.sender_name}\x1f{m.text}".encode())
         return h.hexdigest()[:20]

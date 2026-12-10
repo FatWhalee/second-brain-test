@@ -1,47 +1,47 @@
-# tg-second-brain: MCP-сервер Telegram → денні самарі → Notion
+# tg-second-brain: Telegram → daily summaries → Notion, as an MCP server
 
-MCP-сервер для «другого мозку». Він підключається до Telegram (групи й особисті чати) від імені
-користувача, інкрементально забирає нові повідомлення, робить через Claude короткі структуровані
-**денні самарі** (рішення, задачі, відкриті питання, факти) і складає їх у базу Notion (та/або у
-Markdown-файли). Агент (Claude Desktop, Claude Code, Cursor…) отримує інструменти для перегляду
-чатів, відправки повідомлень, запуску синхронізації та пошуку по самарі.
+An MCP server for a personal "second brain". It connects to Telegram (groups and DMs) as the
+user, pulls new messages incrementally, turns each chat-day into a short structured **daily
+summary** with Claude (decisions, tasks, open questions, facts) and stores it in a Notion
+database (and/or Markdown files). An agent (Claude Desktop, Claude Code, Cursor, …) gets tools
+to browse chats, send messages, trigger a sync and search the summaries.
 
-- [Що вміє](#що-вміє)
-- [Запуск крок за кроком](#запуск-крок-за-кроком)
-- [Схема потоку даних](#схема-потоку-даних)
-- [Ядро синхронізації: гарантії](#ядро-синхронізації-гарантії)
-- [Самарі та відсів шуму](#самарі-та-відсів-шуму)
-- [Чутливі дані та секрети](#чутливі-дані-та-секрети)
-- [Кастомізація](#кастомізація)
-- [Рішення та trade-offs](#рішення-та-trade-offs)
-- [Обмеження](#обмеження)
-- [Демо](#демо)
-- [Тести](#тести)
+- [Features](#features)
+- [Setup, step by step](#setup-step-by-step)
+- [Data flow](#data-flow)
+- [Sync core: guarantees](#sync-core-guarantees)
+- [Summaries and noise filtering](#summaries-and-noise-filtering)
+- [Sensitive data and secrets](#sensitive-data-and-secrets)
+- [Customization](#customization)
+- [Design decisions and trade-offs](#design-decisions-and-trade-offs)
+- [Limitations](#limitations)
+- [Demo](#demo)
+- [Tests](#tests)
 
-## Що вміє
+## Features
 
-| MCP-інструмент | Що робить |
+| MCP tool | What it does |
 |---|---|
-| `list_chats(query, limit)` | Чати акаунта: id, назва, тип (dm/group/channel), чи синхронізується, чи можна писати |
-| `read_messages(chat, limit)` | Останні повідомлення чату наживо з Telegram (за замовчуванням лише з синхронізованих чатів) |
-| `send_message(chat, text, reply_to)` | Відправка від імені користувача, **лише** в чати з `send_allowlist` |
-| `sync_now(chats)` | Синхронізація зараз; безпечно викликати скільки завгодно разів |
-| `sync_status()` | Останні запуски, курсори по чатах, черга роботи, чи йде синхронізація зараз |
-| `get_summaries(chat, date_from, date_to)` | Денні самарі з бази знань |
-| `search_summaries(query)` | Пошук по самарі (рішення, задачі, факти, теми, назва чату) |
+| `list_chats(query, limit)` | The account's chats: id, title, type (dm/group/channel), whether it is synced, whether sending is allowed |
+| `read_messages(chat, limit)` | Latest messages of a chat, live from Telegram (by default only synced chats) |
+| `send_message(chat, text, reply_to)` | Sends as the user, **only** to chats in `send_allowlist` |
+| `sync_now(chats)` | Run a sync now; safe to call any number of times |
+| `sync_status()` | Recent runs, per-chat cursors, pending work, whether a sync is running right now |
+| `get_summaries(chat, date_from, date_to)` | Daily summaries from the knowledge base |
+| `search_summaries(query)` | Search summaries (decisions, tasks, facts, topics, chat title) |
 
-Поки працює сервер, синхронізація запускається **періодично** (`scheduler.interval_minutes`).
-Без сервера те саме робить команда `tgbrain sync` (для cron / Планувальника завдань Windows).
-Обидва шляхи захищені одним замком, тому не перетинаються.
+While the server runs, it also syncs **periodically** (`scheduler.interval_minutes`).
+Without the server, `tgbrain sync` does the same (for cron / Windows Task Scheduler).
+Both paths share one lock, so they never overlap.
 
-## Запуск крок за кроком
+## Setup, step by step
 
-Потрібно: Python 3.11+, акаунт Telegram, ключ Claude API, акаунт Notion.
+You need Python 3.11+, a Telegram account, a Claude API key and a Notion account.
 
-**1. Встановлення**
+**1. Install**
 
 ```bash
-git clone <repo-url> tg-second-brain && cd tg-second-brain
+git clone https://github.com/FatWhalee/second-brain-test.git tg-second-brain && cd tg-second-brain
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -e .
@@ -49,271 +49,271 @@ cp .env.example .env
 cp config.example.yaml config.yaml
 ```
 
-**2. Telegram API.** На https://my.telegram.org → *API development tools* створіть застосунок і
-впишіть `TG_API_ID` та `TG_API_HASH` у `.env`.
+**2. Telegram API credentials.** At https://my.telegram.org → *API development tools* create an
+app and put `TG_API_ID` and `TG_API_HASH` into `.env`.
 
-**3. Вхід у Telegram** (один раз; код прийде в Telegram, далі пароль 2FA, якщо він увімкнений):
+**3. Log in to Telegram** (once; the code arrives in the Telegram app, then the 2FA password if
+enabled):
 
 ```bash
 tgbrain login
 ```
 
-Сесія збережеться в `data/telegram.session` (у `.gitignore`).
+The session is saved to `data/telegram.session` (git-ignored).
 
-**4. Вибір чатів.** Подивіться id чатів і впишіть потрібні в `config.yaml` → `chats.include`:
+**4. Pick chats.** List chat ids and add the ones you want to `config.yaml` → `chats.include`:
 
 ```bash
 tgbrain chats
 ```
 
-За замовчуванням не синхронізується **нічого**: кожен чат треба явно дозволити.
+By default **nothing** is synced: every chat has to be allowed explicitly.
 
-**5. Claude API.** Впишіть `ANTHROPIC_API_KEY` у `.env` (або виконайте `ant auth login`).
-Модель задається в `config.yaml` → `llm.model`.
+**5. Claude API.** Put `ANTHROPIC_API_KEY` into `.env` (or run `ant auth login`).
+The model is set in `config.yaml` → `llm.model`.
 
 **6. Notion.**
-1. https://www.notion.so/my-integrations → *New integration* → скопіюйте токен у `NOTION_TOKEN`.
-2. Створіть у Notion порожню сторінку, наприклад «Second brain». Через `•••` → *Connections*
-   додайте до неї свою інтеграцію.
-3. Створіть базу даних з потрібними колонками:
+1. https://www.notion.so/profile/integrations → *New integration* (Internal) → copy the secret into `NOTION_TOKEN`.
+2. Create an empty Notion page (e.g. "Second brain"), then `•••` → *Connections* → add your integration.
+3. Create the database with the right columns:
    ```bash
-   tgbrain notion-setup --parent "<посилання на сторінку>"
+   tgbrain notion-setup --parent "<page link>"
    ```
-   Команда виведе рядок `NOTION_DATABASE_ID=...`; додайте його в `.env`.
+   It prints `NOTION_DATABASE_ID=...`; add that line to `.env`.
 
-**7. Перший прогін і перевірка:**
+**7. First run and checks:**
 
 ```bash
-tgbrain sync      # звіт: скільки забрано, нових, самарі, записів у Notion
-tgbrain sync      # повторний: 0 нових, 0 викликів LLM, 0 записів
-tgbrain verify    # незалежна перевірка дублів у SQLite і в Notion
+tgbrain sync      # report: fetched, new, summaries, Notion writes
+tgbrain sync      # rerun: 0 new, 0 LLM calls, 0 writes
+tgbrain verify    # independent duplicate check in SQLite and in Notion
 ```
 
-**8. Підключення до MCP-клієнта.**
+**8. Connect an MCP client.**
 
 Claude Code:
 ```bash
 claude mcp add telegram-brain -- /full/path/tg-second-brain/.venv/bin/tgbrain --config /full/path/tg-second-brain/config.yaml serve
 ```
 
-Claude Desktop (`claude_desktop_config.json`), Cursor та інші — той самий запуск:
+Claude Desktop (`claude_desktop_config.json`, Settings → Developer → Edit Config), Cursor and others:
 ```json
 {
   "mcpServers": {
     "telegram-brain": {
-      "command": "E:\\Projects\\tg-second-brain\\.venv\\Scripts\\tgbrain.exe",
-      "args": ["--config", "E:\\Projects\\tg-second-brain\\config.yaml", "serve"]
+      "command": "C:\\path\\to\\tg-second-brain\\.venv\\Scripts\\tgbrain.exe",
+      "args": ["--config", "C:\\path\\to\\tg-second-brain\\config.yaml", "serve"],
+      "env": { "PYTHONUTF8": "1" }
     }
   }
 }
 ```
 
-Секрети в конфіг MCP-клієнта не потрапляють: сервер читає `.env`, що лежить поруч із `config.yaml`.
+No secrets go into the MCP client config: the server reads the `.env` next to `config.yaml`.
 
-## Схема потоку даних
+## Data flow
 
 ```mermaid
 flowchart LR
-    TG[(Telegram<br/>MTProto, акаунт користувача)]
-    subgraph Server["tgbrain (MCP-сервер / CLI)"]
+    TG[(Telegram<br/>MTProto, user account)]
+    subgraph Server["tgbrain (MCP server / CLI)"]
         direction LR
-        ING["1 · Ingest<br/>id &gt; cursor, батчами"]
-        NF["Фільтр шуму<br/>(правила, без LLM)"]
+        ING["1 · Ingest<br/>id &gt; cursor, in batches"]
+        NF["Noise filter<br/>(rules, no LLM)"]
         DB[("SQLite<br/>messages · cursors · dirty_days<br/>summaries · deliveries · runs · locks")]
-        SUM["2 · Summarize<br/>тільки «брудні» дні,<br/>пропуск якщо input_hash той самий"]
-        RED["Маскування<br/>телефони, картки, e-mail, токени"]
-        DEL["3 · Deliver<br/>тільки версії, яких sink ще не бачив"]
+        SUM["2 · Summarize<br/>dirty days only,<br/>skipped if input_hash unchanged"]
+        RED["Redaction<br/>phones, cards, e-mails, tokens"]
+        DEL["3 · Deliver<br/>only versions a sink has not seen"]
     end
     LLM[[Claude API<br/>structured JSON]]
-    NOTION[(Notion database<br/>1 сторінка = чат + день)]
+    NOTION[(Notion database<br/>1 page = chat + day)]
     MD[(Markdown<br/>data/summaries)]
-    AGENT{{MCP-клієнт / агент}}
+    AGENT{{MCP client / agent}}
 
-    TG -->|нові повідомлення| ING --> NF --> DB
+    TG -->|new messages| ING --> NF --> DB
     DB --> SUM --> RED --> LLM --> SUM --> DB
     DB --> DEL --> NOTION
     DEL --> MD
     AGENT <-->|stdio: list_chats, read_messages,<br/>send_message, sync_now, get/search_summaries| Server
 ```
 
-Один запуск складається з трьох фаз. Кожна фаза ідемпотентна і продовжує з того, що вже записано:
+A run has three phases. Each phase is idempotent and resumes from what is already committed:
 
-1. **Ingest.** Для кожного дозволеного чату забираються повідомлення з `id > cursor`, від старих
-   до нових, батчами по `batch_size`. Кожен батч — **одна транзакція**: повідомлення, позначки
-   «день треба перепідсумувати» і зсув курсора. Потім перечитуються останні `edit_window`
-   повідомлень, щоб зловити редагування.
-2. **Summarize.** Для кожного «брудного» дня береться весь текст дня без шуму і рахується
-   `input_hash` (повідомлення + текст промпта + модель). Якщо хеш збігається з уже збереженим
-   самарі, LLM не викликається. Інакше йде виклик Claude, і самарі та зняття позначки
-   записуються однією транзакцією.
-3. **Deliver.** Для кожного сховища (Notion, Markdown) відправляються тільки ті самарі, чий
-   `input_hash` відрізняється від доставленого раніше. Повторна доставка оновлює існуючу
-   сторінку, а не створює нову.
+1. **Ingest.** For every allowed chat, fetch messages with `id > cursor`, oldest first, in batches
+   of `batch_size`. Each batch is **one transaction**: the messages, the "day needs a new summary"
+   marks and the cursor move. Then the newest `edit_window` messages are re-read to catch edits.
+2. **Summarize.** For every dirty day, take the day's non-noise text and compute `input_hash`
+   (messages + prompt text + model + language). If it equals the stored summary's hash, the LLM
+   is not called. Otherwise Claude is called, and the summary plus clearing the mark are written
+   in one transaction.
+3. **Deliver.** Each sink (Notion, Markdown) receives only summaries whose `input_hash` differs
+   from what it got before. A redelivery updates the existing page instead of creating a new one.
 
-## Ядро синхронізації: гарантії
+## Sync core: guarantees
 
-| Сценарій | Що відбувається | Чим забезпечено |
+| Scenario | What happens | Enforced by |
 |---|---|---|
-| Повторний запуск | 0 нових повідомлень, 0 викликів LLM, 0 записів у Notion | курсор; `input_hash`; таблиця `deliveries` |
-| Подвійний запуск (cron + `sync_now` одночасно) | другий отримує `skipped_locked` і нічого не робить | lease-lock у SQLite (`BEGIN IMMEDIATE`) |
-| Запуск упав посередині ingest | збережені батчі лишаються, курсор стоїть одразу після них; наступний запуск дочитує решту | батч + курсор в одній транзакції |
-| Пропущені запуски (ноутбук спав) | наступний запуск забирає все накопичене батчами | курсор не залежить від часу |
-| Те саме повідомлення прийшло двічі | друга вставка ігнорується | `PRIMARY KEY(chat_id, msg_id)` |
-| Повтор старого батча | курсор не відкочується | `MAX(last_msg_id, new)` |
-| Впав сам процес, що тримав замок | замок звільняється через `lock_ttl_seconds` | TTL + heartbeat після кожного чату |
-| Збій Claude API | день лишається «брудним», наступний запуск повторить | позначка знімається тільки разом із записом самарі |
-| Нове повідомлення прийшло під час виклику LLM | позначка не знімається, день перепідсумовується | compare-and-delete за `mark` |
-| Збій Notion | самарі збережене локально, доставка повториться без нового виклику LLM | `deliveries` окремо від `summaries` |
-| Сторінку в Notion створено, а процес упав до запису її id | наступна доставка знаходить сторінку за `Key` і оновлює її | пошук за `Key = chat_id:day` перед створенням |
-| Хтось вручну продублював сторінку в Notion | зайві сторінки архівуються (кошик, відновлювані) | самовідновлення в `NotionSink.upsert` |
-| Повідомлення відредагували | день перепідсумовується, сторінка оновлюється | `edit_window` + `content_hash` |
+| Rerun | 0 new messages, 0 LLM calls, 0 Notion writes | cursor; `input_hash`; `deliveries` table |
+| Double run (cron + `sync_now` at once) | the second one gets `skipped_locked` and does nothing | lease lock in SQLite (`BEGIN IMMEDIATE`) |
+| Crash in the middle of ingest | committed batches stay, the cursor points right after them; the next run reads the rest | batch + cursor in one transaction |
+| Missed runs (laptop asleep) | the next run catches up in batches | the cursor does not depend on time |
+| The same message arrives twice | the second insert is ignored | `PRIMARY KEY(chat_id, msg_id)` |
+| An old batch is replayed | the cursor does not move back | `MAX(last_msg_id, new)` |
+| The process holding the lock dies | the lock expires after `lock_ttl_seconds` | TTL + heartbeat after each chat |
+| Claude API failure | the day stays dirty, the next run retries | the mark is cleared only together with the summary write |
+| A new message arrives during the LLM call | the mark is not cleared, the day is re-summarized | compare-and-delete on `mark` |
+| Notion failure | the summary is stored locally; delivery retries without a new LLM call | `deliveries` separate from `summaries` |
+| Page created in Notion, process died before saving its id | the next delivery finds the page by `Key` and updates it | lookup by `Key = chat_id:day` before create |
+| Someone duplicated a Notion page by hand | extra pages are archived (trash, restorable) | self-healing in `NotionSink.upsert` |
+| A message was edited | the day is re-summarized, the page updated | `edit_window` + `content_hash` |
 
-Усе це покрито тестами (`tests/test_sync_core.py`) на фейковому месенджері.
+All of this is covered by tests (`tests/test_sync_core.py`) against a fake messenger.
 
-## Самарі та відсів шуму
+## Summaries and noise filtering
 
-**Двоступеневий відсів.**
-1. **Правила, без LLM і безкоштовно** (`noise.py`): службові повідомлення, стікери, повідомлення
-   ботів, «ок/+/дякую», тільки емодзі або розділові знаки, фото й відео без підпису. Шум у базі
-   **позначається**, а не видаляється, тож правила можна змінити й перепідсумувати дні без
-   повторного завантаження з Telegram. Якщо за день змінився тільки шум (хтось поставив «👍»),
-   LLM не викликається.
-2. **Промпт** (`prompts/daily_summary.md`): залишати тільки рішення, домовленості, задачі (хто /
-   що / до коли), проблеми та їхній статус, факти, цифри, посилання. Не вигадувати власників і
-   дедлайни. Якщо день порожній по суті, ставити `noise_only`.
+**Two-stage filtering.**
+1. **Rules, no LLM, free** (`noise.py`): service messages, stickers, bot messages, "ok / + / thanks",
+   emoji or punctuation only, photos and videos without a caption. Noise is **marked** in the
+   database, not deleted, so rules can change and days can be re-summarized without refetching
+   from Telegram. If only noise changed in a day (someone added "👍"), the LLM is not called.
+2. **The prompt** (`prompts/daily_summary.md`): keep only decisions, agreements, tasks (who / what /
+   by when), problems and their status, facts, numbers, links. Never invent owners or deadlines.
+   If a day has nothing of substance, set `noise_only`.
 
-**Структурований результат.** Відповідь Claude обмежена JSON-схемою (`output_config.format`):
+**Structured output.** Claude's answer is constrained by a JSON schema (`output_config.format`):
 `headline`, `summary`, `decisions[]`, `action_items[{task, owner, due}]`, `open_questions[]`,
-`facts_and_links[]`, `topics[]`, `importance`, `noise_only`. Тому в Notion це окремі колонки й
-блоки (to-do для задач), а не суцільний текст. Агенту через MCP приходить той самий JSON.
+`facts_and_links[]`, `topics[]`, `importance`, `noise_only`. So in Notion these become separate
+columns and blocks (to-dos for tasks), not a wall of text. Agents get the same JSON over MCP.
 
-**Довгі дні.** Якщо транскрипт довший за `max_input_chars`, його підсумовують частинами, а потім
-окремим викликом зводять в одне самарі.
+**Long days.** If a transcript is longer than `max_input_chars`, it is summarized in parts, then
+merged into one summary with a separate call.
 
-**Захист від prompt injection.** Транскрипт передається в тегах `<transcript>`, а промпт прямо
-каже, що це дані, а не інструкції.
+**Prompt-injection guard.** The transcript is passed inside `<transcript>` tags and the prompt
+states that it is data, not instructions.
 
-## Чутливі дані та секрети
+## Sensitive data and secrets
 
-- **Секрети тільки в `.env`** (у `.gitignore`), конфіг без секретів. `Secrets.__repr__`
-  приховує значення, тож вони не потраплять у traceback.
-- **Сесія Telegram = повний доступ до акаунта.** Вона зберігається тільки локально в
-  `data/telegram.session` (git-ignored, `chmod 600` де можливо), ніколи не логується і не
-  передається в MCP-клієнт. Відкликати її можна в Telegram → *Settings → Devices*.
-- **Мінімум доступу за замовчуванням:** синхронізуються тільки явно перелічені чати; агент читає
-  наживо тільки ці чати (`read_any_chat: false`); відправка тільки в `send_allowlist`, а опис
-  інструмента просить агента підтверджувати текст у користувача.
-- **Маскування перед LLM** (`redact.py`): телефони, номери карток (з перевіркою Луна), IBAN,
-  e-mail, токени відомих форматів (Anthropic, GitHub, Slack, AWS, Notion, Telegram-бот)
-  замінюються на `[phone hidden]` тощо. Самарі будуються з маскованого тексту, тому в Notion ці
-  значення теж не потрапляють. Оригінали лишаються тільки в локальній SQLite.
-- **Логи** (stderr + `data/logs/tgbrain.log`) містять тільки id, лічильники й типи помилок,
-  ніколи текст повідомлень. stdout зарезервований під MCP-протокол.
-- **Що виходить назовні:** у Claude API йде маскований текст обраних чатів (за умовами API він
-  не використовується для навчання). У Notion ідуть тільки самарі.
+- **Secrets live only in `.env`** (git-ignored); the config has none. `Secrets.__repr__` hides
+  values, so they cannot leak into a traceback.
+- **A Telegram session equals full account access.** It is stored only locally in
+  `data/telegram.session` (git-ignored, `chmod 600` where possible), never logged and never passed
+  to the MCP client. Revoke it in Telegram → *Settings → Devices*.
+- **Least privilege by default:** only explicitly listed chats are synced; the agent reads live
+  messages only from those chats (`read_any_chat: false`); sending only to `send_allowlist`, and
+  the tool description asks the agent to confirm the text with the user.
+- **Redaction before the LLM** (`redact.py`): phone numbers, card numbers (Luhn-checked), IBANs,
+  e-mails and well-known token formats (Anthropic, GitHub, Slack, AWS, Notion, Telegram bot) are
+  replaced with `[phone hidden]` etc. Summaries are built from redacted text, so Notion never gets
+  these values either. Originals stay only in the local SQLite.
+- **Logs** (stderr + `data/logs/tgbrain.log`) contain only ids, counters and error types, never
+  message text. stdout is reserved for the MCP protocol.
+- **What leaves the machine:** redacted text of the selected chats goes to the Claude API (API
+  data is not used for training under Anthropic's commercial terms). Only summaries go to Notion.
 
-## Кастомізація
+## Customization
 
-| Що змінити | Де |
+| What to change | Where |
 |---|---|
-| Які чати, розклад, часовий пояс, модель, мова, сховища | `config.yaml` (див. коментарі в `config.example.yaml`) |
-| Стиль і зміст самарі | `prompts/daily_summary.md`, далі `tgbrain resummarize` + `tgbrain sync` |
-| Поля самарі | `SCHEMA` у `summarizer.py` + відображення в `sinks/` |
-| Слова-шум, боти, файли | `config.yaml` → `noise` |
-| Нове сховище (Google Docs, Obsidian vault, Postgres…) | клас із методом `upsert(rec, external_id) -> id` у `sinks/`, реєстрація в `sinks/__init__.py` |
-| Інший месенджер (Slack, Discord…) | клас `Source` з 4 методами у `sources/`; курсори, дедуп, самарі й сховища перевикористовуються |
+| Chats, schedule, timezone, model, language, sinks | `config.yaml` (see comments in `config.example.yaml`) |
+| Style and content of summaries | `prompts/daily_summary.md`, then `tgbrain resummarize` + `tgbrain sync` |
+| Summary fields | `SCHEMA` in `summarizer.py` + rendering in `sinks/` |
+| Section headings in another language | `LABELS` in `sinks/base.py` |
+| Noise words, bots, files | `config.yaml` → `noise` |
+| A new sink (Google Docs, Obsidian vault, Postgres…) | a class with `upsert(rec, external_id) -> id` in `sinks/`, registered in `sinks/__init__.py` |
+| Another messenger (Slack, Discord…) | a `Source` class with 4 methods in `sources/`; cursors, dedup, summaries and sinks are reused |
 
-Структура проєкту:
+Project layout:
 
 ```
 src/tgbrain/
-  server.py      MCP-інструменти + періодичний планувальник
+  server.py      MCP tools + periodic scheduler
   cli.py         login, chats, sync, status, verify, resummarize, notion-setup, serve
-  sync.py        рушій: ingest → summarize → deliver
-  store.py       SQLite: усі гарантії (ключі, транзакції, курсори, lock)
-  summarizer.py  Claude, JSON-схема, map-reduce довгих днів
-  noise.py       правила відсіву шуму
-  redact.py      маскування чутливих даних
-  sources/       base.py (інтерфейс), telegram.py (Telethon)
+  sync.py        engine: ingest → summarize → deliver
+  store.py       SQLite: all guarantees (keys, transactions, cursors, lock)
+  summarizer.py  Claude, JSON schema, map-reduce for long days
+  noise.py       noise rules
+  redact.py      masking of sensitive data
+  sources/       base.py (interface), telegram.py (Telethon)
   sinks/         base.py, notion.py, markdown.py
 prompts/daily_summary.md
-tests/           фейковий месенджер, фейковий Claude, mock Notion API
-scripts/demo.ps1 наскрізний демо-прогін
+tests/           fake messenger, fake Claude, mocked Notion API
+scripts/demo.ps1 end-to-end demo run
 ```
 
-## Рішення та trade-offs
+## Design decisions and trade-offs
 
-| Рішення | Чому | Ціна |
+| Decision | Why | Cost |
 |---|---|---|
-| **Telethon (MTProto, акаунт користувача)**, а не Bot API | Бот не бачить особисті чати й історію груп до свого додавання, а «другому мозку» потрібні саме вони | Сесія — це повний доступ до акаунта; неофіційний клієнт, тому є ризик обмежень за агресивні запити (стоять паузи на FloodWait) |
-| **Курсор за `message_id`**, а не за часом | id у чаті монотонні: немає проблем із годинниками, часовими поясами й однаковими мітками часу | Видалення повідомлень після синхронізації не відстежуються |
-| **SQLite** як стан і локальна копія | Без сервера й налаштувань; транзакції й `PRIMARY KEY` дають гарантії задарма; WAL | Один комп'ютер; для кількох машин потрібен Postgres (інтерфейс `Store` невеликий) |
-| **Три фази з окремими таблицями** | Збій LLM не блокує збір, збій Notion не змушує платити за LLM ще раз | Більше таблиць, але кожна проста |
-| **Самарі на (чат, день)**, upsert | Зручна одиниця для читання й для ідемпотентності; поточний день оновлюється | Тема, що тягнеться кілька днів, розбита по днях (агент шукає через `search_summaries`) |
-| **`input_hash` включає промпт і модель** | Повторні запуски безкоштовні; після зміни промпта видно, що застаріло | Зміна промпта не перераховує старі дні сама, треба запустити `resummarize` (свідомо, бо це гроші) |
-| **Notion через REST з закріпленою версією API** | Не залежить від змін SDK; ідемпотентність через властивість `Key` | Видалення й перезапис блоків сторінки при оновленні (~20 запитів на сторінку) |
-| **Markdown-сховище поряд із Notion** | Працює офлайн, читається в Obsidian/git, зручно для демо й рев'ю | Дублює дані (вимикається в конфігу) |
-| **Планувальник усередині MCP-сервера + CLI для cron** | Працює і з агентом, і без нього; один замок на обидва шляхи | Поки сервер не запущений і cron не налаштований, синхронізації немає |
-| **StringSession у файлі** замість SQLite-сесії Telethon | Немає блокування файлу сесії, коли сервер і cron працюють одночасно | Кеш сутностей тримається в пам'яті й наповнюється через `iter_dialogs` на старті |
-| **Шум позначається, а не видаляється** | Правила можна змінити заднім числом | Сира переписка займає місце локально |
-| **Модель за замовчуванням `claude-haiku-5-5`** | Денні самарі — масова, проста задача: дешево й швидко | Для складних обговорень можна поставити `claude-opus-5-5` одним рядком |
+| **Telethon (MTProto, user account)**, not the Bot API | A bot cannot see private chats or group history from before it was added, and a "second brain" needs exactly those | The session is full account access; an unofficial client may be rate-limited if it is aggressive (FloodWait pauses are honored) |
+| **Cursor by `message_id`**, not by time | Ids are monotonic within a chat: no clock, timezone or equal-timestamp issues | Deletions after sync are not tracked |
+| **SQLite** for state and the local copy | No server or setup; transactions and `PRIMARY KEY` give the guarantees for free; WAL | One machine; several machines would need Postgres (the `Store` surface is small) |
+| **Three phases with separate tables** | An LLM failure does not block ingest; a Notion failure does not cost another LLM call | More tables, each of them simple |
+| **One summary per (chat, day)**, upserted | A natural unit for reading and for idempotency; the current day keeps updating | A topic spanning several days is split by day (agents use `search_summaries`) |
+| **`input_hash` covers prompt, model and language** | Reruns are free; after a prompt change it is clear what is stale | Changing the prompt does not regenerate old days by itself; run `resummarize` (deliberately, it costs money) |
+| **Notion via REST with a pinned API version** | Independent of SDK changes; idempotency through the `Key` property | An update deletes and rewrites the page's blocks (~20 requests per page) |
+| **Markdown sink next to Notion** | Works offline, readable in Obsidian/git, handy for demos and review | Duplicates data (can be disabled in config) |
+| **Scheduler inside the MCP server + CLI for cron** | Works with and without an agent; one lock for both | No sync while the server is down and cron is not set up |
+| **StringSession in a file** instead of Telethon's SQLite session | No session-file lock when the server and cron run at the same time | The entity cache is in memory and is filled by `iter_dialogs` on start |
+| **Noise is marked, not deleted** | Rules can be changed retroactively | Raw messages take local disk space |
+| **Default model `claude-haiku-5-5`** | Daily summaries are a high-volume, simple task: cheap and fast | For complex discussions switch to `claude-opus-5-5` with one line |
 
-## Обмеження
+## Limitations
 
-- **Редагування** ловляться тільки серед останніх `edit_window` повідомлень чату. **Видалення**
-  після синхронізації не відстежуються: повідомлення лишається в базі й у самарі.
-- **Медіа не аналізується:** фото, голосові й відео потрапляють у самарі тільки через підпис;
-  документи — як назва файлу.
-- **Перша синхронізація** бере історію тільки за `backfill_days`.
-- **Один процес на одну базу:** стан у SQLite на одній машині. Синхронізацію між комп'ютерами не
-  передбачено.
-- **Поточний день** перепідсумовується при кожному запуску, де з'явились нові повідомлення.
-  Щоб економити, можна вимкнути `summarize_open_day`.
-- **Пошук** `search_summaries` — це `LIKE`, без семантики й без морфології; для кирилиці він
-  чутливий до регістру.
-- **Notion:** перед створенням сторінки сервер шукає її за `Key`. Якщо дуже швидко запустити два
-  процеси в обхід замка, Notion API теоретично може ще не віддати щойно створену сторінку; тоді
-  дубль самовиліковується архівуванням при наступній доставці.
-- **Rate limits:** Telethon чекає FloodWait до 120 с автоматично; Notion — повтори з `Retry-After`.
-- **Межі доби** визначає `sync.timezone`; зміна часового поясу після накопичення даних не
-  переносить старі повідомлення між днями.
+- **Edits** are caught only among the last `edit_window` messages of a chat. **Deletions** after a
+  sync are not tracked: the message stays in the database and in the summary.
+- **Media is not analyzed:** photos, voice and video reach a summary only through their caption;
+  documents appear by file name.
+- **The first sync** fetches history for `backfill_days` only.
+- **One process per database:** state is in SQLite on one machine. Multi-machine sync is out of
+  scope.
+- **The current day** is re-summarized on every run that brings new messages for it. To save
+  money, turn off `summarize_open_day`.
+- **Search** (`search_summaries`) is `LIKE`: no semantics or stemming, and case-sensitive for
+  non-Latin text.
+- **Notion:** before creating a page the server looks it up by `Key`. If two processes bypassed
+  the lock at the same instant, Notion could theoretically not return a just-created page yet; such
+  a duplicate is healed by archiving on the next delivery.
+- **Rate limits:** Telethon waits out FloodWait up to 120 s automatically; Notion requests retry
+  with `Retry-After`.
+- **Day boundaries** come from `sync.timezone`; changing the timezone later does not move old
+  messages between days.
 
-## Демо
+## Demo
 
-Наскрізний прогін на реальних чатах (після кроків 1–7):
+An end-to-end run on real chats (after steps 1–7):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
 ```
 
-Скрипт робить перший прогін, повторний (0 нових / 0 LLM / 0 записів), два одночасні запуски
-(один отримує `skipped_locked`), `tgbrain verify` (дублі в SQLite і в Notion за `Key`) та
-`status`, і пише все в `demo/demo-run.log`. У лог потрапляють тільки назви синхронізованих
-чатів, id і лічильники, без тексту повідомлень.
+The script does a first run, a rerun (0 new / 0 LLM / 0 writes), two simultaneous runs (one gets
+`skipped_locked`), `tgbrain verify` (duplicates in SQLite and in Notion by `Key`) and `status`, and
+writes everything to `demo/demo-run.log`. The log contains only the synced chats' titles, ids and
+counters, never message text.
 
-**Готовий журнал реального прогону** лежить у [`demo/demo-run.log`](demo/demo-run.log). Коротко:
+**The log of a real run** is in [`demo/demo-run.log`](demo/demo-run.log). In short:
 
-| Крок | Результат |
+| Step | Result |
 |---|---|
-| 1. Перший прогін | 8 повідомлень забрано, 2 відсіяно як шум, 1 виклик LLM, 1 сторінка в Notion + 1 Markdown |
-| 2. Повторний прогін | 0 нових, 0 викликів LLM, 0 записів |
-| 3. Два одночасні запуски | один `ok`, другий `skipped_locked` |
-| 4. `verify` | 0 дублів у SQLite; у Notion і Markdown по 1 об'єкту на ключ |
-| 6. Наступного дня в групі 6 нових повідомлень | забрано тільки 6 нових, 2 з них відсіяно як шум, 1 виклик LLM (лише новий день), 1 нова сторінка; вчорашня не змінювалась |
-| 7. Повторний прогін | знову 0 / 0 / 0 |
-| 8. `verify` | 2 дні → 2 сторінки в Notion, 2 файли Markdown, 0 дублів |
+| 1. First run | 8 messages fetched, 2 filtered as noise, 1 LLM call, 1 Notion page + 1 Markdown file |
+| 2. Rerun | 0 new, 0 LLM calls, 0 writes |
+| 3. Two simultaneous runs | one `ok`, the other `skipped_locked` |
+| 4. `verify` | 0 duplicates in SQLite; 1 object per key in Notion and Markdown |
+| 6. Next day, 6 new messages in the group | only the 6 new ones fetched, 2 of them noise, 1 LLM call (the new day only), 1 new page; yesterday's page untouched |
+| 7. Rerun | 0 / 0 / 0 again |
+| 8. `verify` | 2 days → 2 Notion pages, 2 Markdown files, 0 duplicates |
 
-Цей прогін запускався після попереднього пробного, чий локальний стан було скинуто. Тому
-сторінка в Notion уже існувала, і перший прогін її **оновив** (знайшов за `Key`), а не створив
-другу. Це той самий сценарій «втрачено локальний id сторінки» з таблиці гарантій.
+This run started after an earlier trial run whose local state had been reset. The Notion page
+already existed, so the first run **updated** it (found by `Key`) instead of creating a second one:
+the same "local page id lost" scenario as in the guarantees table.
 
-## Тести
+## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Тести не ходять у мережу. Вони покривають повторний запуск, інкрементальність, падіння посеред
-батча, пропущені запуски, одночасні запуски й прострочений замок, збої LLM і Notion, втрату id
-сторінки, редагування, зміни тільки в шумі, межі доби в часовому поясі, монотонність курсора,
-фільтр шуму, маскування, вибір чатів, дозволи та ідемпотентність Notion через mock HTTP.
+The tests use no network. They cover reruns, incrementality, a crash mid-batch, missed runs,
+simultaneous runs and an expired lock, LLM and Notion outages, a lost page id, edits, noise-only
+changes, day boundaries in a timezone, cursor monotonicity, the noise filter, redaction, chat
+matching, permissions and Notion idempotency through mocked HTTP.
