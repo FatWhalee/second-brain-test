@@ -1,5 +1,7 @@
 # tg-second-brain: Telegram → daily summaries → Notion, as an MCP server
 
+[![tests](https://github.com/FatWhalee/second-brain-test/actions/workflows/tests.yml/badge.svg)](https://github.com/FatWhalee/second-brain-test/actions/workflows/tests.yml)
+
 An MCP server for a personal "second brain". It connects to Telegram (groups and DMs) as the
 user, pulls new messages incrementally, turns each chat-day into a short structured **daily
 summary** with Claude (decisions, tasks, open questions, facts) and stores it in a small Notion
@@ -357,7 +359,6 @@ scripts/demo.ps1 end-to-end demo run
 
 Not needed for the task, but the next things I would build:
 
-- **CI:** run the test suite on GitHub Actions for every push, with a status badge here.
 - **Background sync out of the box:** the CLI already works with cron and Windows Task Scheduler;
   a one-command installer for a scheduled task (or a systemd timer) would keep summaries fresh
   when no agent is open.
@@ -447,3 +448,6 @@ changes, day boundaries in a timezone, cursor monotonicity, the noise filter, re
 matching, permissions and Notion idempotency through mocked HTTP, plus the review fixes:
 no old history on reruns, noise-only days, text search, the store used from many threads at once,
 Notion pages over 100 blocks and network retries.
+
+They run on GitHub Actions (Python 3.11 and 3.14) on every push; the badge at the top shows
+the result.
